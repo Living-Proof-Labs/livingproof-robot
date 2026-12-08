@@ -17,7 +17,7 @@ dependencies = [
 [project.scripts]
 livingproof-robot = "livingproof_robot.cli:robot"
 
-[project.entry-points."livingproof.capability.commands"]
+[project.entry-points."livingproof.commands"]
 robot = "livingproof_robot.cli:robot"
 
 [dependency-groups]
