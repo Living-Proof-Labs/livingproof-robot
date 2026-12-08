@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from importlib.metadata import entry_points
 from pathlib import Path
 
@@ -41,6 +42,19 @@ def test_clean_wheel_install(tmp_path):
         check=True,
     )
     (wheel,) = dist_dir.glob("livingproof_robot-*.whl")
+
+    with zipfile.ZipFile(wheel) as zf:
+        names = zf.namelist()
+        license_entries = [name for name in names if name.endswith(".dist-info/licenses/LICENSE")]
+        assert len(license_entries) == 1, f"Expected dist-info/licenses/LICENSE in wheel: {names}"
+        wheel_license = zf.read(license_entries[0]).decode("utf-8")
+        assert "Apache License" in wheel_license
+        assert "Version 2.0, January 2004" in wheel_license
+
+        metadata_entries = [name for name in names if name.endswith(".dist-info/METADATA")]
+        assert len(metadata_entries) == 1
+        metadata = zf.read(metadata_entries[0]).decode("utf-8")
+        assert "License-Expression: Apache-2.0" in metadata.splitlines()
 
     venv_dir = tmp_path / "venv"
     subprocess.run(["uv", "venv", "--python", sys.executable, str(venv_dir)], check=True)
