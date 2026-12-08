@@ -1,11 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
+import json
 import os
+import shutil
 import subprocess
 import sys
 from importlib.metadata import entry_points
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _supply_local_click(python: Path) -> None:
+    """Copy the project environment's click into a clean interpreter."""
+    import click
+
+    local_site = Path(click.__file__).resolve().parents[1]
+    (dist_info,) = local_site.glob("click-*.dist-info")
+    site_query = subprocess.run(
+        [str(python), "-c", "import site; print(site.getsitepackages()[0])"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    site = Path(site_query.stdout.strip())
+    shutil.copytree(local_site / "click", site / "click")
+    shutil.copytree(dist_info, site / dist_info.name)
 
 
 def test_entry_point_registered():
@@ -48,3 +67,63 @@ def test_clean_wheel_install(tmp_path):
     )
     assert plugin.returncode == 0, plugin.stderr
     assert plugin.stdout == res.stdout
+
+
+def test_installed_wheel_resolves_mock_robot(tmp_path):
+    dist_dir = tmp_path / "dist"
+    subprocess.run(
+        [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(dist_dir)],
+        cwd=ROOT,
+        check=True,
+        env={**os.environ, "UV_OFFLINE": "1"},
+    )
+    (wheel,) = dist_dir.glob("livingproof_robot-*.whl")
+
+    venv_dir = tmp_path / "venv"
+    offline = {**os.environ, "UV_OFFLINE": "1"}
+    subprocess.run(
+        ["uv", "venv", "--python", sys.executable, str(venv_dir)],
+        check=True,
+        env=offline,
+    )
+    python = venv_dir / ("Scripts" if os.name == "nt" else "bin") / "python"
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(python), "--offline", "--no-deps", str(wheel)],
+        check=True,
+        env=offline,
+    )
+    _supply_local_click(python)
+
+    probe = (
+        "import json\n"
+        "import click\n"
+        "from importlib.metadata import entry_points\n"
+        "from livingproof_robot import FakeRobot, Robot, load_robot\n"
+        "first = load_robot('mock')\n"
+        "second = load_robot('mock')\n"
+        "entries = list(entry_points(group='livingproof.robots'))\n"
+        "mock_entries = [ep for ep in entries if ep.name == 'mock']\n"
+        "print(json.dumps({\n"
+        "    'fake': isinstance(first, FakeRobot),\n"
+        "    'robot': isinstance(first, Robot),\n"
+        "    'distinct': first is not second,\n"
+        "    'group_count': len(entries),\n"
+        "    'mock_count': len(mock_entries),\n"
+        "    'dist': mock_entries[0].dist.name if len(mock_entries) == 1 else None,\n"
+        "}))\n"
+    )
+    result = subprocess.run(
+        [str(python), "-I", "-c", probe],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "fake": True,
+        "robot": True,
+        "distinct": True,
+        "group_count": 1,
+        "mock_count": 1,
+        "dist": "livingproof-robot",
+    }

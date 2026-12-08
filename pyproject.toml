@@ -20,6 +20,9 @@ livingproof-robot = "livingproof_robot.cli:robot"
 [project.entry-points."livingproof.commands"]
 robot = "livingproof_robot.cli:robot"
 
+[project.entry-points."livingproof.robots"]
+mock = "livingproof_robot.contract:FakeRobot"
+
 [dependency-groups]
 dev = [
     "pytest>=8.4.2",
