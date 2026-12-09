@@ -3,7 +3,14 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-from livingproof_robot.contract import FakeRobot, Robot, RobotCapability, RobotObservation
+from livingproof_robot.contract import (
+    ControllableRobot,
+    FakeRobot,
+    Robot,
+    RobotCapability,
+    RobotModel,
+    RobotObservation,
+)
 from livingproof_robot.registry import RobotResolutionError, available_robots, load_robot
 
 try:
@@ -12,9 +19,11 @@ except PackageNotFoundError:
     __version__ = "0.1.dev0"
 
 __all__ = [
+    "ControllableRobot",
     "FakeRobot",
     "Robot",
     "RobotCapability",
+    "RobotModel",
     "RobotObservation",
     "RobotResolutionError",
     "__version__",
