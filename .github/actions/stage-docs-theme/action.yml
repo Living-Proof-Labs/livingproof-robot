@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Stage Living Proof Labs docs theme
+description: Stages the pinned shared brand.css stylesheet for repository manual builds.
+inputs:
+  destination:
+    description: Destination path for the staged brand.css file.
+    required: false
+    default: artifacts/manual/brand.css
+outputs:
+  brand-css:
+    description: Path to the staged brand.css file.
+    value: ${{ steps.theme.outputs.brand-css }}
+runs:
+  using: composite
+  steps:
+    - name: Fetch shared docs theme
+      id: theme
+      uses: Living-Proof-Labs/living-proof-labs.github.io@67d26fa686d69dc5b726962b364dcdfc776836ed # v1.1.0
+      with:
+        destination: ${{ inputs.destination }}
