@@ -36,7 +36,5 @@ def test_manual_lock_can_be_read_by_renovate_pip_compile() -> None:
     assert "--python-version" not in command
     assert "-o" not in command and "--output-file" not in command
     assert f"--output-file={lock_path.as_posix()}" in command
-    assert [arg for arg in command[3:] if not arg.startswith("-")] == [
-        source_path.as_posix()
-    ]
+    assert [arg for arg in command[3:] if not arg.startswith("-")] == [source_path.as_posix()]
     assert (ROOT / source_path).is_file()
