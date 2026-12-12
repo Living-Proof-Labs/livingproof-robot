@@ -136,6 +136,26 @@ def _bad_number(value: Any, path: tuple = ()) -> tuple[tuple, str] | None:
     return None
 
 
+_SHOWN_CHARS = 80
+
+
+def _shown(value: Any) -> str:
+    """The bad value as a message shows it: a long int by its bit length, a long repr cut short."""
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 64:
+        return f"an int of {value.bit_length()} bits"
+    text = repr(value)
+    if len(text) > _SHOWN_CHARS:
+        return f"{text[: _SHOWN_CHARS - 20]}... ({len(text)} chars)"
+    return text
+
+
+def _capped(error: Any) -> str:
+    """The schema error's message with the bad value capped, so 10**300 is not 301 digits."""
+    full = repr(error.instance)
+    shown = _shown(error.instance)
+    return error.message if shown == full else error.message.replace(full, shown)
+
+
 @cache
 def _validator(name: str) -> Any:
     """A validator for the named schema, built once."""
@@ -159,7 +179,7 @@ def _check(validator: Any, value: Any, label: str) -> None:
     if errors:
         first = errors[0]
         where = _where(label, first.absolute_path)
-        raise RobotSchemaError(f"{where}: {first.message}", key=where)
+        raise RobotSchemaError(f"{where}: {_capped(first)}", key=where)
 
 
 def _validate(name: str, value: Any, label: str) -> None:

@@ -350,3 +350,35 @@ def test_validate_targets_refuses_a_non_finite_target_and_names_it(value, messag
 @pytest.mark.parametrize("dtype", ["float16", "float32", "float64", "longdouble"])
 def test_finite_numpy_targets_pass_the_bounded_schema_without_a_warning(dtype):
     validate_targets({name: getattr(numpy, dtype)(0.1) for name in GO1_ACTUATORS}, go1_model())
+
+
+# --- the bad value a message shows is capped ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("call", "key", "shown"),
+    [
+        (
+            lambda: validate_observation_values({"tick": -(10**300)}),
+            "observation_values['tick']",
+            "an int of 997 bits is less than the minimum of 0",
+        ),
+        (
+            lambda: validate_command({"velocity_command": [0.0] * 1000}),
+            "command['velocity_command']",
+            "(5000 chars) is too long",
+        ),
+    ],
+    ids=["long-int", "long-list"],
+)
+def test_a_schema_error_caps_the_bad_value_it_shows(call, key, shown):
+    with pytest.raises(RobotSchemaError) as caught:
+        call()
+    assert caught.value.key == key
+    assert shown in str(caught.value)
+    assert len(str(caught.value)) < 200
+
+
+def test_a_short_bad_value_is_shown_whole():
+    with pytest.raises(RobotSchemaError, match=r"observation_values\['tick'\]: -1 is less than"):
+        validate_observation_values({"tick": -1})
