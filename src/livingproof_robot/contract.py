@@ -4,6 +4,13 @@
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
+from livingproof_robot.schemas import (
+    validate_apply_inputs,
+    validate_command,
+    validate_model,
+    validate_observation_values,
+)
+
 
 @dataclass(frozen=True)
 class RobotCapability:
@@ -104,7 +111,13 @@ def _default_model() -> RobotModel:
 
 class FakeRobot:
     """Deterministic in-memory test double implementing :class:`Robot` and
-    :class:`ControllableRobot`."""
+    :class:`ControllableRobot`.
+
+    It validates against the robot schemas on entry and exit: its model and observation
+    when built, ``apply`` inputs, the ``control`` command, and the observation
+    ``observe`` returns. Its targets are its model's actuators, so they always match.
+    A value the schemas reject raises :class:`~livingproof_robot.RobotSchemaError`.
+    """
 
     def __init__(
         self,
@@ -123,6 +136,8 @@ class FakeRobot:
             else RobotObservation(time_s=0.0, values={"standing": True})
         )
         self._model = model if model is not None else _default_model()
+        validate_model(self._model)
+        validate_observation_values(self._observation)
         self.applied_inputs: list[dict[str, Any]] = []
         self.control_calls: list[tuple[dict[str, Any], dict[str, Any]]] = []
 
@@ -130,14 +145,17 @@ class FakeRobot:
         return list(self._capabilities)
 
     def apply(self, inputs: dict[str, Any]) -> None:
+        validate_apply_inputs(inputs)
         self.applied_inputs.append(dict(inputs))
 
     def observe(self) -> RobotObservation:
+        validate_observation_values(self._observation)
         return self._observation
 
     def model(self) -> RobotModel:
         return self._model
 
     def control(self, sensors: dict[str, Any], command: dict[str, Any]) -> dict[str, float]:
+        validate_command(command)
         self.control_calls.append((dict(sensors), dict(command)))
         return {actuator: 0.0 for actuator in self._model.actuators}

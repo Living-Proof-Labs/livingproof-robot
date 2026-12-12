@@ -37,8 +37,8 @@ def test_load_robot_returns_a_fresh_instance():
     assert isinstance(first, FakeRobot)
     assert isinstance(first, Robot)
     assert first is not second
-    first.apply({"vx": 1.0})
-    assert first.applied_inputs == [{"vx": 1.0}]
+    first.apply({"velocity_command": [1.0, 0.0, 0.0]})
+    assert first.applied_inputs == [{"velocity_command": [1.0, 0.0, 0.0]}]
     assert second.applied_inputs == []
 
 

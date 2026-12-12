@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The command, control targets, apply inputs and observation schemas, and FakeRobot (#25)."""
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from livingproof_robot import (
+    APPLY_INPUTS_SCHEMA_ID,
+    COMMAND_SCHEMA_ID,
+    CONTROL_TARGETS_SCHEMA_ID,
+    OBSERVATION_VALUES_SCHEMA_ID,
+    FakeRobot,
+    RobotModel,
+    RobotObservation,
+    RobotSchemaError,
+    robot_schema,
+    robot_schemas,
+    validate_apply_inputs,
+    validate_command,
+    validate_observation_values,
+    validate_targets,
+)
+
+GO1_ACTUATORS = (
+    "FR_hip", "FR_thigh", "FR_calf", "FL_hip", "FL_thigh", "FL_calf",
+    "RR_hip", "RR_thigh", "RR_calf", "RL_hip", "RL_thigh", "RL_calf",
+)  # fmt: skip
+
+
+def go1_model() -> RobotModel:
+    return RobotModel(
+        format="mjcf",
+        path="/runtime/.cache/go1-model/" + "cd" * 32 + ".xml",
+        sha256="cd" * 32,
+        base_body="trunk",
+        keyframe="home",
+        actuators=GO1_ACTUATORS,
+        sensors=("local_linvel", "gyro", "orientation"),
+        control_dt_s=0.02,
+    )
+
+
+def go1_targets() -> dict[str, float]:
+    return dict(zip(GO1_ACTUATORS, (0.1, 0.9, -1.8) * 4, strict=True))
+
+
+# --- command -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        {"velocity_command": [0.5, 0, 0]},  # walk-hallway's command_speed 0.5 m/s
+        {"velocity_command": (0.0, -0.2, 0.3)},
+        {},
+    ],
+)
+def test_a_real_command_passes(command):
+    validate_command(command)
+
+
+def test_a_command_with_an_unknown_key_is_rejected_and_named():
+    with pytest.raises(RobotSchemaError, match="'gait' was unexpected"):
+        validate_command({"gait": "walk"})
+
+
+@pytest.mark.parametrize(
+    "velocity",
+    [[0.5, 0.0], [0.5, 0.0, 0.0, 0.0], ["0.5", 0, 0], [True, 0, 0], 0.5, [float("nan"), 0, 0]],
+)
+def test_a_bad_velocity_command_is_rejected(velocity):
+    with pytest.raises(RobotSchemaError, match=r"command\['velocity_command'\]"):
+        validate_command({"velocity_command": velocity})
+
+
+def test_a_command_that_is_not_a_mapping_is_rejected():
+    with pytest.raises(RobotSchemaError, match="is not of type 'object'"):
+        validate_command([0.5, 0, 0])
+
+
+# --- apply inputs ----------------------------------------------------------------------------
+
+
+def test_real_apply_inputs_pass():
+    validate_apply_inputs({"velocity_command": [0.0, 0.0, 0.0]})
+    validate_apply_inputs({})
+
+
+@pytest.mark.parametrize("key", ["vx", "anything"])
+def test_apply_inputs_with_an_unknown_key_are_rejected_and_named(key):
+    with pytest.raises(RobotSchemaError, match=f"apply_inputs: .*'{key}' was unexpected"):
+        validate_apply_inputs({key: 1.0})
+
+
+# --- control targets -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "model", [go1_model(), go1_model().to_config(), GO1_ACTUATORS, None], ids=str
+)
+def test_real_targets_pass(model):
+    validate_targets(go1_targets(), model)
+    validate_targets({}, model)
+
+
+@pytest.mark.parametrize("model", [go1_model(), go1_model().to_config(), GO1_ACTUATORS])
+def test_a_target_for_an_unknown_actuator_is_rejected_and_named(model):
+    with pytest.raises(RobotSchemaError, match="'FR_knee' not among the model's actuators"):
+        validate_targets({**go1_targets(), "FR_knee": 0.0}, model)
+
+
+@pytest.mark.parametrize("value", ["0.1", None, True, [0.1], float("inf")])
+def test_a_target_that_is_not_a_finite_number_is_rejected(value):
+    with pytest.raises(RobotSchemaError, match=r"control_targets\['FR_hip'\]"):
+        validate_targets({**go1_targets(), "FR_hip": value}, go1_model())
+
+
+def test_targets_checked_against_a_bad_model_mapping_reject_the_model():
+    with pytest.raises(RobotSchemaError, match="'mass' was unexpected"):
+        validate_targets(go1_targets(), {**go1_model().to_config(), "mass": 12.0})
+
+
+# --- observation values ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"targets": go1_targets(), "tick": 3},  # G1, Go1 and T1 observe()
+        {"targets": {}, "tick": 0},
+        {"tick": 1, "actuator_targets": go1_targets()},  # the verifier's robot observation
+        {"standing": True},  # FakeRobot's default
+        {},
+    ],
+)
+def test_real_observation_values_pass(values):
+    validate_observation_values(values)
+    validate_observation_values(RobotObservation(time_s=0.06, values=values))
+
+
+def test_observation_values_with_an_unknown_key_are_rejected_and_named():
+    with pytest.raises(RobotSchemaError, match="'velocity' was unexpected"):
+        validate_observation_values({"tick": 1, "velocity": 0.5})
+
+
+@pytest.mark.parametrize(
+    ("values", "where"),
+    [
+        ({"tick": -1}, r"\['tick'\]"),
+        ({"tick": True}, r"\['tick'\]"),
+        ({"tick": 1.5}, r"\['tick'\]"),
+        ({"targets": {"FR_hip": "x"}}, r"\['targets'\]\['FR_hip'\]"),
+        ({"standing": "yes"}, r"\['standing'\]"),
+    ],
+)
+def test_bad_observation_values_are_rejected(values, where):
+    with pytest.raises(RobotSchemaError, match="observation_values" + where):
+        validate_observation_values(values)
+
+
+# --- the schemas ---------------------------------------------------------------------------
+
+
+def test_every_schema_is_package_data_with_a_stable_id():
+    ids = {
+        "command": COMMAND_SCHEMA_ID,
+        "control-targets": CONTROL_TARGETS_SCHEMA_ID,
+        "apply-inputs": APPLY_INPUTS_SCHEMA_ID,
+        "observation-values": OBSERVATION_VALUES_SCHEMA_ID,
+    }
+    base = "https://github.com/Living-Proof-Labs/livingproof-robot/schema/"
+    for name, schema_id in ids.items():
+        assert schema_id == f"{base}{name}.schema.json"
+        schema = robot_schema(name)
+        assert schema["$id"] == schema_id
+        Draft202012Validator.check_schema(schema)
+    assert set(ids.values()) < set(robot_schemas())
+
+
+# --- FakeRobot validates on entry and exit --------------------------------------------------
+
+
+def test_fake_robot_rejects_an_unknown_apply_input_and_records_nothing():
+    fake = FakeRobot()
+    with pytest.raises(RobotSchemaError, match="'vx' was unexpected"):
+        fake.apply({"vx": 0.0})
+    assert fake.applied_inputs == []
+
+
+def test_fake_robot_rejects_an_unknown_command_key_and_records_nothing():
+    fake = FakeRobot()
+    with pytest.raises(RobotSchemaError, match="'gait' was unexpected"):
+        fake.control({}, {"gait": "walk"})
+    assert fake.control_calls == []
+
+
+def test_fake_robot_accepts_a_real_command_and_returns_valid_targets():
+    fake = FakeRobot(model=go1_model())
+    targets = fake.control({}, {"velocity_command": [0.5, 0.0, 0.0]})
+    validate_targets(targets, go1_model())
+    assert fake.control_calls == [({}, {"velocity_command": [0.5, 0.0, 0.0]})]
+
+
+def test_fake_robot_rejects_a_bad_model():
+    bad = RobotModel(**{**go1_model().__dict__, "sha256": "not-a-digest"})
+    with pytest.raises(RobotSchemaError, match=r"robot_model\['sha256'\]"):
+        FakeRobot(model=bad)
+
+
+def test_fake_robot_rejects_a_bad_observation():
+    with pytest.raises(RobotSchemaError, match="'velocity' was unexpected"):
+        FakeRobot(observation=RobotObservation(time_s=0.0, values={"velocity": 0.5}))
+
+
+def test_fake_robot_checks_the_observation_it_returns():
+    fake = FakeRobot()
+    fake.observe().values["velocity"] = 0.5  # values is a plain, mutable dict
+    with pytest.raises(RobotSchemaError, match="'velocity' was unexpected"):
+        fake.observe()

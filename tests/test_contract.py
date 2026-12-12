@@ -9,10 +9,10 @@ def test_fake_robot_satisfies_protocol():
 
 def test_fake_robot_capabilities_apply_and_observe():
     caps = [RobotCapability(name="walk", version="2.0")]
-    obs = RobotObservation(time_s=0.5, values={"vx": 0.4})
+    obs = RobotObservation(time_s=0.5, values={"tick": 4, "targets": {"mock-joint": 0.4}})
     fake = FakeRobot(declared_capabilities=caps, observation=obs)
 
     assert fake.capabilities() == caps
-    fake.apply({"vx": 0.4})
-    assert fake.applied_inputs == [{"vx": 0.4}]
+    fake.apply({"velocity_command": [0.4, 0.0, 0.0]})
+    assert fake.applied_inputs == [{"velocity_command": [0.4, 0.0, 0.0]}]
     assert fake.observe() == obs

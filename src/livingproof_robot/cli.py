@@ -18,7 +18,7 @@ def robot() -> None:
 def probe_fake() -> None:
     """Exercise FakeRobot capabilities, input application, and observation."""
     fake = FakeRobot()
-    fake.apply({"vx": 0.0})
+    fake.apply({"velocity_command": [0.0, 0.0, 0.0]})
     obs = fake.observe()
     click.echo(
         json.dumps(

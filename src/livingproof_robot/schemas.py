@@ -18,7 +18,8 @@ config's ``robot_model`` is::
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import math
+from collections.abc import Iterable, Mapping
 from functools import cache
 from importlib import resources
 from typing import TYPE_CHECKING, Any
@@ -26,12 +27,16 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from referencing import Registry, Resource
 
-    from livingproof_robot.contract import RobotModel
+    from livingproof_robot.contract import RobotModel, RobotObservation
 
 SCHEMA_ROOT = resources.files("livingproof_robot") / "schema"
 SCHEMA_BASE_ID = "https://github.com/Living-Proof-Labs/livingproof-robot/schema/"
-NAMES = ("robot-model",)
+NAMES = ("robot-model", "command", "control-targets", "apply-inputs", "observation-values")
 ROBOT_MODEL_SCHEMA_ID = f"{SCHEMA_BASE_ID}robot-model.schema.json"
+COMMAND_SCHEMA_ID = f"{SCHEMA_BASE_ID}command.schema.json"
+CONTROL_TARGETS_SCHEMA_ID = f"{SCHEMA_BASE_ID}control-targets.schema.json"
+APPLY_INPUTS_SCHEMA_ID = f"{SCHEMA_BASE_ID}apply-inputs.schema.json"
+OBSERVATION_VALUES_SCHEMA_ID = f"{SCHEMA_BASE_ID}observation-values.schema.json"
 
 
 class RobotSchemaError(ValueError):
@@ -78,14 +83,51 @@ def _where(label: str, path: Any) -> str:
     return label + "".join(f"[{part!r}]" for part in path)
 
 
-def _validate(name: str, value: Any, label: str) -> None:
+def _plain(value: Any) -> Any:
+    """The value as JSON data: mappings become dicts and tuples become lists."""
+    if isinstance(value, Mapping):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
+def _non_finite(value: Any, path: tuple = ()) -> tuple | None:
+    """The path of the first NaN or infinite number, which JSON cannot carry, or None."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return path
+    if isinstance(value, dict):
+        items = value.items()
+    elif isinstance(value, list):
+        items = enumerate(value)
+    else:
+        return None
+    for key, item in items:
+        found = _non_finite(item, (*path, key))
+        if found is not None:
+            return found
+    return None
+
+
+def _check(schema: dict[str, Any], value: Any, label: str) -> None:
     from jsonschema import Draft202012Validator
 
-    validator = Draft202012Validator(robot_schema(name), registry=schema_registry())
-    errors = sorted(validator.iter_errors(value), key=lambda error: list(error.absolute_path))
+    value = _plain(value)
+    validator = Draft202012Validator(schema, registry=schema_registry())
+    errors = sorted(
+        validator.iter_errors(value),
+        key=lambda error: [str(part) for part in error.absolute_path],
+    )
     if errors:
         first = errors[0]
         raise RobotSchemaError(f"{_where(label, first.absolute_path)}: {first.message}")
+    bad = _non_finite(value)
+    if bad is not None:
+        raise RobotSchemaError(f"{_where(label, bad)}: must be a finite number")
+
+
+def _validate(name: str, value: Any, label: str) -> None:
+    _check(robot_schema(name), value, label)
 
 
 def validate_model(model: RobotModel | Mapping[str, Any]) -> None:
@@ -97,3 +139,63 @@ def validate_model(model: RobotModel | Mapping[str, Any]) -> None:
     if isinstance(config, Mapping):
         config = dict(config)
     _validate("robot-model", config, "robot_model")
+
+
+def validate_command(command: Mapping[str, Any]) -> None:
+    """Check a trial command (``control(sensors, command)``) against the command schema."""
+    _validate("command", command, "command")
+
+
+def validate_apply_inputs(inputs: Mapping[str, Any]) -> None:
+    """Check ``Robot.apply(inputs)`` against the apply-inputs schema."""
+    _validate("apply-inputs", inputs, "apply_inputs")
+
+
+def _actuators(model: RobotModel | Mapping[str, Any] | Iterable[str]) -> list[str]:
+    if hasattr(model, "actuators") and not isinstance(model, Mapping):
+        return list(model.actuators)
+    if isinstance(model, Mapping):
+        validate_model(model)
+        return list(model["actuators"])
+    return list(model)
+
+
+def validate_targets(
+    targets: Mapping[str, Any],
+    model: RobotModel | Mapping[str, Any] | Iterable[str] | None = None,
+) -> None:
+    """Check what ``control()`` returned against the control-targets schema.
+
+    With ``model`` (a ``RobotModel``, its ``to_config()`` mapping, or the actuator names),
+    a target for an actuator the model does not have is rejected and named.
+    """
+    if model is None:
+        _validate("control-targets", targets, "control_targets")
+        return
+    schema = {
+        "allOf": [{"$ref": CONTROL_TARGETS_SCHEMA_ID}],
+        "propertyNames": {"enum": _actuators(model)},
+    }
+    try:
+        _check(schema, targets, "control_targets")
+    except RobotSchemaError as error:
+        if "is not one of" in str(error):
+            unknown = (
+                sorted(set(targets) - set(_actuators(model)))
+                if isinstance(targets, Mapping)
+                else []
+            )
+            raise RobotSchemaError(
+                f"control_targets: {', '.join(map(repr, unknown))} not among the model's actuators"
+            ) from error
+        raise
+
+
+def validate_observation_values(observation: RobotObservation | Mapping[str, Any]) -> None:
+    """Check a ``RobotObservation`` (or its ``values``) against the observation-values schema."""
+    values = (
+        observation.values
+        if hasattr(observation, "values") and not isinstance(observation, Mapping)
+        else observation
+    )
+    _validate("observation-values", values, "observation_values")

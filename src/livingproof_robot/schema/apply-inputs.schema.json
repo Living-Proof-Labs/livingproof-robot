@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Living-Proof-Labs/livingproof-robot/schema/apply-inputs.schema.json",
+  "title": "Robot apply inputs",
+  "description": "What Robot.apply(inputs) takes: the same mapping as the command. A controllable robot receives its command through control() and may ignore apply().",
+  "$ref": "https://github.com/Living-Proof-Labs/livingproof-robot/schema/command.schema.json"
+}

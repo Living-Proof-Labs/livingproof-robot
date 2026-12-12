@@ -11,12 +11,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _supply_local_click(python: Path) -> None:
-    """Copy the project environment's click into a clean interpreter."""
-    import click
+# The runtime dependencies an offline, --no-deps install needs: click, and jsonschema with its
+# own dependencies (FakeRobot validates against the schemas, #25).
+RUNTIME_DISTRIBUTIONS = (
+    "click",
+    "jsonschema",
+    "referencing",
+    "rpds-py",
+    "attrs",
+    "jsonschema-specifications",
+    "typing-extensions",
+)
 
-    local_site = Path(click.__file__).resolve().parents[1]
-    (dist_info,) = local_site.glob("click-*.dist-info")
+
+def _supply_local_distributions(python: Path, names=RUNTIME_DISTRIBUTIONS) -> None:
+    """Copy the project environment's installed distributions into a clean interpreter."""
+    from importlib.metadata import distribution
+
     site_query = subprocess.run(
         [str(python), "-c", "import site; print(site.getsitepackages()[0])"],
         capture_output=True,
@@ -24,8 +35,15 @@ def _supply_local_click(python: Path) -> None:
         check=True,
     )
     site = Path(site_query.stdout.strip())
-    shutil.copytree(local_site / "click", site / "click")
-    shutil.copytree(dist_info, site / dist_info.name)
+    for name in names:
+        dist = distribution(name)
+        for file in dist.files or ():
+            source = Path(dist.locate_file(file)).resolve()
+            if file.parts[0] == ".." or not source.is_file():
+                continue
+            target = site / file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
 
 
 def test_entry_point_registered():
@@ -122,7 +140,7 @@ def test_installed_wheel_resolves_mock_robot(tmp_path):
         check=True,
         env=offline,
     )
-    _supply_local_click(python)
+    _supply_local_distributions(python)
 
     probe = (
         "import json\n"
