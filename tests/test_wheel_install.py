@@ -11,21 +11,34 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-# The runtime dependencies an offline, --no-deps install needs: click, and jsonschema with its
-# own dependencies (FakeRobot validates against the schemas, #25).
-RUNTIME_DISTRIBUTIONS = (
-    "click",
-    "jsonschema",
-    "referencing",
-    "rpds-py",
-    "attrs",
-    "jsonschema-specifications",
-    "typing-extensions",
-)
+def _runtime_distributions(root: str = "livingproof-robot") -> list[str]:
+    """Every distribution the installed project needs at run time on this interpreter.
+
+    The project's requirements are followed through the installed metadata, and a
+    requirement whose marker does not hold here is skipped: typing-extensions is needed
+    by referencing only below Python 3.13, so it is not installed on 3.13 and later.
+    """
+    from importlib.metadata import distribution
+
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    seen: dict[str, str] = {}
+    pending = [root]
+    while pending:
+        for spec in distribution(pending.pop()).requires or ():
+            requirement = Requirement(spec)
+            if requirement.marker is not None and not requirement.marker.evaluate({"extra": ""}):
+                continue
+            key = canonicalize_name(requirement.name)
+            if key not in seen:
+                seen[key] = requirement.name
+                pending.append(requirement.name)
+    return sorted(seen.values())
 
 
-def _supply_local_distributions(python: Path, names=RUNTIME_DISTRIBUTIONS) -> None:
-    """Copy the project environment's installed distributions into a clean interpreter."""
+def _supply_local_distributions(python: Path) -> None:
+    """Copy the project's installed runtime distributions into a clean interpreter."""
     from importlib.metadata import distribution
 
     site_query = subprocess.run(
@@ -35,7 +48,7 @@ def _supply_local_distributions(python: Path, names=RUNTIME_DISTRIBUTIONS) -> No
         check=True,
     )
     site = Path(site_query.stdout.strip())
-    for name in names:
+    for name in _runtime_distributions():
         dist = distribution(name)
         for file in dist.files or ():
             source = Path(dist.locate_file(file)).resolve()
