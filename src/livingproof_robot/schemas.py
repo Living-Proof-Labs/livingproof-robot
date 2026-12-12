@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import numbers
 from collections.abc import Iterable, Mapping
 from functools import cache
 from importlib import resources
@@ -94,7 +95,9 @@ def _plain(value: Any) -> Any:
 
 def _non_finite(value: Any, path: tuple = ()) -> tuple | None:
     """The path of the first NaN or infinite number, which JSON cannot carry, or None."""
-    if isinstance(value, float) and not math.isfinite(value):
+    # numbers.Real covers float and every numpy floating scalar (float16/32/64), which
+    # jsonschema also accepts as a number; bool is a Real but never non-finite.
+    if isinstance(value, numbers.Real) and not math.isfinite(value):
         return path
     if isinstance(value, dict):
         items = value.items()

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The command, control targets, apply inputs and observation schemas, and FakeRobot (#25)."""
 
+import numpy
 import pytest
 from jsonschema import Draft202012Validator
 
@@ -71,6 +72,23 @@ def test_a_command_with_an_unknown_key_is_rejected_and_named():
 def test_a_bad_velocity_command_is_rejected(velocity):
     with pytest.raises(RobotSchemaError, match=r"command\['velocity_command'\]"):
         validate_command({"velocity_command": velocity})
+
+
+@pytest.mark.parametrize("dtype", ["float16", "float32", "float64", "longdouble"])
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf"])
+def test_numpy_non_finite_scalars_are_rejected_like_float(dtype, bad):
+    value = getattr(numpy, dtype)(bad)
+    with pytest.raises(
+        RobotSchemaError, match=r"command\['velocity_command'\]\[1\]: must be a finite"
+    ):
+        validate_command({"velocity_command": [0.5, value, 0.0]})
+    with pytest.raises(RobotSchemaError, match=r"control_targets\['FR_hip'\]: must be a finite"):
+        validate_targets({**go1_targets(), "FR_hip": value}, go1_model())
+
+
+def test_finite_numpy_scalars_pass():
+    validate_command({"velocity_command": [numpy.float32(0.5), numpy.float64(0.0), 0]})
+    validate_targets({name: numpy.float32(0.1) for name in GO1_ACTUATORS}, go1_model())
 
 
 def test_a_command_that_is_not_a_mapping_is_rejected():
