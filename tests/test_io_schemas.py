@@ -361,7 +361,7 @@ def test_finite_numpy_targets_pass_the_bounded_schema_without_a_warning(dtype):
         (
             lambda: validate_observation_values({"tick": -(10**300)}),
             "observation_values['tick']",
-            "an int of 997 bits is less than the minimum of 0",
+            "(302 chars) is less than the minimum of 0",
         ),
         (
             lambda: validate_command({"velocity_command": [0.0] * 1000}),
@@ -382,3 +382,25 @@ def test_a_schema_error_caps_the_bad_value_it_shows(call, key, shown):
 def test_a_short_bad_value_is_shown_whole():
     with pytest.raises(RobotSchemaError, match=r"observation_values\['tick'\]: -1 is less than"):
         validate_observation_values({"tick": -1})
+
+
+def test_a_capped_negative_int_keeps_its_minus_sign():
+    with pytest.raises(RobotSchemaError) as caught:
+        validate_observation_values({"tick": -(10**300)})
+    assert caught.value.key == "observation_values['tick']"
+    assert str(caught.value).startswith("observation_values['tick']: -1000")
+    assert len(str(caught.value)) < 200
+
+
+@pytest.mark.parametrize(
+    ("value", "whole"),
+    [(-(10**78), True), (-(10**79), False)],
+    ids=["80-chars-whole", "81-chars-capped"],
+)
+def test_a_bad_value_is_capped_past_80_characters(value, whole):
+    assert len(repr(value)) == (80 if whole else 81)
+    with pytest.raises(RobotSchemaError) as caught:
+        validate_observation_values({"tick": value})
+    assert caught.value.key == "observation_values['tick']"
+    assert (repr(value) in str(caught.value)) is whole
+    assert str(caught.value).startswith("observation_values['tick']: -1")

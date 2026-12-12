@@ -140,9 +140,11 @@ _SHOWN_CHARS = 80
 
 
 def _shown(value: Any) -> str:
-    """The bad value as a message shows it: a long int by its bit length, a long repr cut short."""
-    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 64:
-        return f"an int of {value.bit_length()} bits"
+    """The bad value as a message shows it: whole up to 80 characters, else its start and length.
+
+    The start keeps a negative int's minus sign. An int that gets this far is one a float can
+    hold (``_bad_number`` refused larger ones), so its repr is at most 310 characters.
+    """
     text = repr(value)
     if len(text) > _SHOWN_CHARS:
         return f"{text[: _SHOWN_CHARS - 20]}... ({len(text)} chars)"
