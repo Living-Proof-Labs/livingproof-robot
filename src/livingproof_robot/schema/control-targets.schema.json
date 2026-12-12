@@ -2,13 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Living-Proof-Labs/livingproof-robot/schema/control-targets.schema.json",
   "title": "Robot control targets",
-  "description": "What ControllableRobot.control() returns: actuator name to target, in the actuator's own unit (a position actuator's target is a joint angle in rad). Every name must be one of the robot model's actuators; validate_targets(targets, model) checks that. An empty mapping keeps the previous targets.",
+  "description": "What ControllableRobot.control() returns: actuator name to target, in the actuator's own unit (a position actuator's target is a joint angle in rad). Every name must be one of the robot model's actuators; validate_targets(targets, model) checks that. An empty mapping keeps the previous targets. Every target must be a finite number a double can hold: the bounds below refuse infinity and a number too large for a double (such as 1e400), and NaN, which JSON Schema cannot express, is refused by validate_targets.",
   "type": "object",
   "propertyNames": {
     "type": "string",
     "minLength": 1
   },
   "additionalProperties": {
-    "type": "number"
+    "type": "number",
+    "minimum": -1.7976931348623157e308,
+    "maximum": 1.7976931348623157e308
   }
 }

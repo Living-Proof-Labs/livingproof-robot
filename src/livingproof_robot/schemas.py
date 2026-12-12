@@ -92,7 +92,16 @@ def _where(label: str, path: Any) -> str:
 
 
 def _plain(value: Any) -> Any:
-    """The value as JSON data: mappings become dicts and tuples become lists."""
+    """The value as JSON data: mappings become dicts, tuples lists, numpy floats floats."""
+    # A finite numpy float16/float32/longdouble becomes a float, so a schema's number bounds
+    # compare it as a double (numpy would cast the bound down and warn of overflow).
+    # bool and int are left alone; a non-finite value is left for _bad_number to name.
+    if (
+        isinstance(value, numbers.Real)
+        and not isinstance(value, (int, float))
+        and math.isfinite(value)
+    ):
+        return float(value)
     if isinstance(value, Mapping):
         return {key: _plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -127,6 +136,26 @@ def _bad_number(value: Any, path: tuple = ()) -> tuple[tuple, str] | None:
     return None
 
 
+_SHOWN_CHARS = 80
+
+
+def _shown(value: Any) -> str:
+    """The bad value as a message shows it: a long int by its bit length, a long repr cut short."""
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 64:
+        return f"an int of {value.bit_length()} bits"
+    text = repr(value)
+    if len(text) > _SHOWN_CHARS:
+        return f"{text[: _SHOWN_CHARS - 20]}... ({len(text)} chars)"
+    return text
+
+
+def _capped(error: Any) -> str:
+    """The schema error's message with the bad value capped, so 10**300 is not 301 digits."""
+    full = repr(error.instance)
+    shown = _shown(error.instance)
+    return error.message if shown == full else error.message.replace(full, shown)
+
+
 @cache
 def _validator(name: str) -> Any:
     """A validator for the named schema, built once."""
@@ -137,6 +166,12 @@ def _validator(name: str) -> Any:
 
 def _check(validator: Any, value: Any, label: str) -> None:
     value = _plain(value)
+    # Numbers first, so NaN, infinity and a number too large for a float get the same message
+    # whether or not a schema also bounds them (control-targets does, as far as JSON Schema can).
+    bad = _bad_number(value)
+    if bad is not None:
+        where = _where(label, bad[0])
+        raise RobotSchemaError(f"{where}: {bad[1]}", key=where)
     errors = sorted(
         validator.iter_errors(value),
         key=lambda error: [str(part) for part in error.absolute_path],
@@ -144,11 +179,7 @@ def _check(validator: Any, value: Any, label: str) -> None:
     if errors:
         first = errors[0]
         where = _where(label, first.absolute_path)
-        raise RobotSchemaError(f"{where}: {first.message}", key=where)
-    bad = _bad_number(value)
-    if bad is not None:
-        where = _where(label, bad[0])
-        raise RobotSchemaError(f"{where}: {bad[1]}", key=where)
+        raise RobotSchemaError(f"{where}: {_capped(first)}", key=where)
 
 
 def _validate(name: str, value: Any, label: str) -> None:
@@ -190,6 +221,11 @@ def validate_targets(
     model: RobotModel | Mapping[str, Any] | Iterable[str] | None = None,
 ) -> None:
     """Check what ``control()`` returned against the control-targets schema.
+
+    Every target must be a finite number a float can hold: NaN, +inf, -inf and an int too
+    large for a float (such as ``10**400``) raise :class:`RobotSchemaError` whose ``key`` names
+    the target, with or without ``model``. Python's ``json`` reads ``NaN``, ``Infinity`` and
+    ``1e400``, and the schema cannot refuse NaN, so this check is what guarantees it.
 
     With ``model`` (a ``RobotModel``, its ``to_config()`` mapping, or the actuator names),
     a target for an actuator the model does not have is rejected and named.

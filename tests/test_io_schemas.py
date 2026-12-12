@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The command, control targets, apply inputs and observation schemas, and FakeRobot (#25)."""
 
+import json
+
 import numpy
 import pytest
 from jsonschema import Draft202012Validator
@@ -298,3 +300,85 @@ def test_every_schema_error_carries_its_key(call, key):
     with pytest.raises(RobotSchemaError) as caught:
         call()
     assert caught.value.key == key
+
+
+# --- finite control targets, in the schema and in validate_targets -------------------------
+
+TARGETS_SCHEMA = Draft202012Validator(robot_schema("control-targets"))
+DOUBLE_MAX = 1.7976931348623157e308
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float("inf"), float("-inf"), HUGE, -HUGE, json.loads("1e400"), json.loads("-1e400")],
+    ids=["inf", "-inf", "huge-int", "-huge-int", "json-1e400", "json--1e400"],
+)
+def test_the_control_targets_schema_alone_refuses_what_a_double_cannot_hold(value):
+    assert list(TARGETS_SCHEMA.iter_errors({"FR_hip": value}))
+
+
+@pytest.mark.parametrize("value", [DOUBLE_MAX, -DOUBLE_MAX, 10**300, 0, -1.8])
+def test_the_control_targets_schema_alone_accepts_every_finite_double(value):
+    assert not list(TARGETS_SCHEMA.iter_errors({"FR_hip": value}))
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        (float("nan"), "must be a finite number"),
+        (float("inf"), "must be a finite number"),
+        (float("-inf"), "must be a finite number"),
+        (json.loads("NaN"), "must be a finite number"),
+        (json.loads("Infinity"), "must be a finite number"),
+        (json.loads("-1e400"), "must be a finite number"),
+        (HUGE, "is too large for a float"),
+        (-HUGE, "is too large for a float"),
+    ],
+    ids=["nan", "inf", "-inf", "json-NaN", "json-Infinity", "json--1e400", "huge", "-huge"],
+)
+@pytest.mark.parametrize(
+    "model", [None, GO1_ACTUATORS, go1_model()], ids=["none", "names", "model"]
+)
+def test_validate_targets_refuses_a_non_finite_target_and_names_it(value, message, model):
+    with pytest.raises(RobotSchemaError, match=message) as caught:
+        validate_targets({**go1_targets(), "FR_hip": value}, model)
+    assert caught.value.key == "control_targets['FR_hip']"
+    assert isinstance(caught.value, ValueError)
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("dtype", ["float16", "float32", "float64", "longdouble"])
+def test_finite_numpy_targets_pass_the_bounded_schema_without_a_warning(dtype):
+    validate_targets({name: getattr(numpy, dtype)(0.1) for name in GO1_ACTUATORS}, go1_model())
+
+
+# --- the bad value a message shows is capped ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("call", "key", "shown"),
+    [
+        (
+            lambda: validate_observation_values({"tick": -(10**300)}),
+            "observation_values['tick']",
+            "an int of 997 bits is less than the minimum of 0",
+        ),
+        (
+            lambda: validate_command({"velocity_command": [0.0] * 1000}),
+            "command['velocity_command']",
+            "(5000 chars) is too long",
+        ),
+    ],
+    ids=["long-int", "long-list"],
+)
+def test_a_schema_error_caps_the_bad_value_it_shows(call, key, shown):
+    with pytest.raises(RobotSchemaError) as caught:
+        call()
+    assert caught.value.key == key
+    assert shown in str(caught.value)
+    assert len(str(caught.value)) < 200
+
+
+def test_a_short_bad_value_is_shown_whole():
+    with pytest.raises(RobotSchemaError, match=r"observation_values\['tick'\]: -1 is less than"):
+        validate_observation_values({"tick": -1})
