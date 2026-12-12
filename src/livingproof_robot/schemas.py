@@ -109,11 +109,16 @@ def _non_finite(value: Any, path: tuple = ()) -> tuple | None:
     return None
 
 
-def _check(schema: dict[str, Any], value: Any, label: str) -> None:
+@cache
+def _validator(name: str) -> Any:
+    """A validator for the named schema, built once."""
     from jsonschema import Draft202012Validator
 
+    return Draft202012Validator(robot_schema(name), registry=schema_registry())
+
+
+def _check(validator: Any, value: Any, label: str) -> None:
     value = _plain(value)
-    validator = Draft202012Validator(schema, registry=schema_registry())
     errors = sorted(
         validator.iter_errors(value),
         key=lambda error: [str(part) for part in error.absolute_path],
@@ -127,7 +132,7 @@ def _check(schema: dict[str, Any], value: Any, label: str) -> None:
 
 
 def _validate(name: str, value: Any, label: str) -> None:
-    _check(robot_schema(name), value, label)
+    _check(_validator(name), value, label)
 
 
 def validate_model(model: RobotModel | Mapping[str, Any]) -> None:
@@ -169,26 +174,14 @@ def validate_targets(
     With ``model`` (a ``RobotModel``, its ``to_config()`` mapping, or the actuator names),
     a target for an actuator the model does not have is rejected and named.
     """
+    _validate("control-targets", targets, "control_targets")
     if model is None:
-        _validate("control-targets", targets, "control_targets")
         return
-    schema = {
-        "allOf": [{"$ref": CONTROL_TARGETS_SCHEMA_ID}],
-        "propertyNames": {"enum": _actuators(model)},
-    }
-    try:
-        _check(schema, targets, "control_targets")
-    except RobotSchemaError as error:
-        if "is not one of" in str(error):
-            unknown = (
-                sorted(set(targets) - set(_actuators(model)))
-                if isinstance(targets, Mapping)
-                else []
-            )
-            raise RobotSchemaError(
-                f"control_targets: {', '.join(map(repr, unknown))} not among the model's actuators"
-            ) from error
-        raise
+    unknown = sorted(set(targets) - set(_actuators(model)))
+    if unknown:
+        raise RobotSchemaError(
+            f"control_targets: {', '.join(map(repr, unknown))} not among the model's actuators"
+        )
 
 
 def validate_observation_values(observation: RobotObservation | Mapping[str, Any]) -> None:
