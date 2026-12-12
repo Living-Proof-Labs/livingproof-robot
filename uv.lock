@@ -123,6 +123,7 @@ dev = [
     { name = "hatch-vcs" },
     { name = "hatchling" },
     { name = "numpy" },
+    { name = "packaging" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -140,6 +141,7 @@ dev = [
     { name = "hatch-vcs", specifier = ">=0.5.0" },
     { name = "hatchling", specifier = ">=1.27.0" },
     { name = "numpy" },
+    { name = "packaging" },
     { name = "pytest", specifier = ">=8.4.2" },
     { name = "ruff", specifier = ">=0.14.2" },
 ]
