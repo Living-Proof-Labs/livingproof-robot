@@ -8,6 +8,14 @@ The package includes `Robot` and an in-memory `FakeRobot`. Once installed with L
 
 `load_robot("mock")` returns a fresh `FakeRobot`. Providers register a name in the `livingproof.robots` entry-point group as `module:object`, a callable with no arguments that returns a `Robot`. `available_robots()` lists installed names without importing them. `load_robot` raises `RobotResolutionError` for an invalid or unknown name, when more than one distribution provides a name, or when a provider fails to load or does not return a `Robot`. An unknown name includes the installed names, sorted, or says that none are installed.
 
+## Schemas
+
+The JSON Schemas under [`src/livingproof_robot/schema/`](src/livingproof_robot/schema/) are the source of truth for the contract's data. They ship in the wheel, reject unknown keys, and each has a stable `$id` under `https://github.com/Living-Proof-Labs/livingproof-robot/schema/` (a name, not an address).
+
+- `robot-model.schema.json` is the `RobotModel.to_config()` mapping, which is also the simulator setup config's `robot_model`. `validate_model(model)` takes a `RobotModel` or that mapping and raises `RobotSchemaError` naming the bad key or value.
+
+Another package references a schema by its `$id` (`ROBOT_MODEL_SCHEMA_ID`), for example `{"$ref": "https://github.com/Living-Proof-Labs/livingproof-robot/schema/robot-model.schema.json"}`, and validates with `registry=schema_registry()` (a `referencing.Registry`), or adds `livingproof_robot.schemas.schema_resources()` to its own registry. `robot_schema(name)` returns a schema document.
+
 ## Use with a simulator
 
 A robot that also runs in a simulator implements the optional `ControllableRobot` protocol, which adds two methods:

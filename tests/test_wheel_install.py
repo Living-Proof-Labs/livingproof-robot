@@ -82,6 +82,22 @@ def test_clean_wheel_install(tmp_path):
     assert plugin.returncode == 0, plugin.stderr
     assert plugin.stdout == res.stdout
 
+    # The schemas are package data: the installed wheel validates with them (#25).
+    schema_probe = (
+        "from livingproof_robot import FakeRobot, RobotSchemaError, validate_model\n"
+        "config = FakeRobot().model().to_config()\n"
+        "validate_model(config)\n"
+        "try:\n"
+        "    validate_model({**config, 'mass': 1})\n"
+        "except RobotSchemaError as error:\n"
+        "    print(error)\n"
+    )
+    checked = subprocess.run(
+        [str(python), "-I", "-c", schema_probe], capture_output=True, text=True, check=False
+    )
+    assert checked.returncode == 0, checked.stderr
+    assert "'mass' was unexpected" in checked.stdout
+
 
 def test_installed_wheel_resolves_mock_robot(tmp_path):
     dist_dir = tmp_path / "dist"

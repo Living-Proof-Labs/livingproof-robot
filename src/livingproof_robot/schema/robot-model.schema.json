@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Living-Proof-Labs/livingproof-robot/schema/robot-model.schema.json",
+  "title": "Robot model",
+  "description": "The model file a robot ships, for a simulator to spawn: RobotModel.to_config(), and the simulator setup config's robot_model. Every key is required and no other key is allowed. A mock model (FakeRobot) has no file, so only its path may be empty.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "path",
+    "sha256",
+    "base_body",
+    "keyframe",
+    "actuators",
+    "sensors",
+    "control_dt_s"
+  ],
+  "properties": {
+    "format": {
+      "description": "Model file format. mjcf is a MuJoCo XML file; mock is FakeRobot's model with no file.",
+      "enum": [
+        "mjcf",
+        "mock"
+      ]
+    },
+    "path": {
+      "description": "Path of the model file.",
+      "type": "string"
+    },
+    "sha256": {
+      "description": "sha256 of the model file, 64 lowercase hex characters.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "base_body": {
+      "description": "Name of the robot's base body in the model.",
+      "type": "string",
+      "minLength": 1
+    },
+    "keyframe": {
+      "description": "Name of the keyframe to start from, or null for the model's default state.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "actuators": {
+      "description": "Actuator names in the model. A control target names one of these.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "sensors": {
+      "description": "Model sensor names the robot asks the simulator to report.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "control_dt_s": {
+      "description": "Control period in seconds.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    }
+  },
+  "if": {
+    "properties": {
+      "format": {
+        "not": {
+          "const": "mock"
+        }
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "path": {
+        "minLength": 1
+      }
+    }
+  }
+}

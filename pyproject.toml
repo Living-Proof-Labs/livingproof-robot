@@ -12,6 +12,10 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
+    # Schema validation (#25). 4.18.0 is the first jsonschema whose validators take a
+    # referencing registry= (schema_registry()), which needs referencing 0.28.4.
+    "jsonschema>=4.18.0",
+    "referencing>=0.28.4",
 ]
 
 [project.scripts]
