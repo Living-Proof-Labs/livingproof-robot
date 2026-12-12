@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Living-Proof-Labs/livingproof-robot/schema/command.schema.json",
+  "title": "Robot command",
+  "description": "The trial's command, passed to ControllableRobot.control(sensors, command) every control period. It may be empty. No key other than those below is allowed.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "velocity_command": {
+      "description": "[vx, vy, yaw rate]: forward and sideways speed in m/s and yaw rate in rad/s, in the robot's base frame (x forward, y left, z up). Absent means [0, 0, 0].",
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number"
+      }
+    }
+  }
+}

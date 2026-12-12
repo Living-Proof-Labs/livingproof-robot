@@ -11,12 +11,36 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _supply_local_click(python: Path) -> None:
-    """Copy the project environment's click into a clean interpreter."""
-    import click
+def _runtime_distributions(root: str = "livingproof-robot") -> list[str]:
+    """Every distribution the installed project needs at run time on this interpreter.
 
-    local_site = Path(click.__file__).resolve().parents[1]
-    (dist_info,) = local_site.glob("click-*.dist-info")
+    The project's requirements are followed through the installed metadata, and a
+    requirement whose marker does not hold here is skipped: typing-extensions is needed
+    by referencing only below Python 3.13, so it is not installed on 3.13 and later.
+    """
+    from importlib.metadata import distribution
+
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    seen: dict[str, str] = {}
+    pending = [root]
+    while pending:
+        for spec in distribution(pending.pop()).requires or ():
+            requirement = Requirement(spec)
+            if requirement.marker is not None and not requirement.marker.evaluate({"extra": ""}):
+                continue
+            key = canonicalize_name(requirement.name)
+            if key not in seen:
+                seen[key] = requirement.name
+                pending.append(requirement.name)
+    return sorted(seen.values())
+
+
+def _supply_local_distributions(python: Path) -> None:
+    """Copy the project's installed runtime distributions into a clean interpreter."""
+    from importlib.metadata import distribution
+
     site_query = subprocess.run(
         [str(python), "-c", "import site; print(site.getsitepackages()[0])"],
         capture_output=True,
@@ -24,8 +48,15 @@ def _supply_local_click(python: Path) -> None:
         check=True,
     )
     site = Path(site_query.stdout.strip())
-    shutil.copytree(local_site / "click", site / "click")
-    shutil.copytree(dist_info, site / dist_info.name)
+    for name in _runtime_distributions():
+        dist = distribution(name)
+        for file in dist.files or ():
+            source = Path(dist.locate_file(file)).resolve()
+            if file.parts[0] == ".." or not source.is_file():
+                continue
+            target = site / file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
 
 
 def test_entry_point_registered():
@@ -122,7 +153,7 @@ def test_installed_wheel_resolves_mock_robot(tmp_path):
         check=True,
         env=offline,
     )
-    _supply_local_click(python)
+    _supply_local_distributions(python)
 
     probe = (
         "import json\n"

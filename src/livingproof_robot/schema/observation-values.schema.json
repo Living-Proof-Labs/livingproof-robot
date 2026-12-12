@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Living-Proof-Labs/livingproof-robot/schema/observation-values.schema.json",
+  "title": "Robot observation values",
+  "description": "RobotObservation.values, what Robot.observe() returns (not the simulator's step observation, which livingproof-sim owns). Every key is optional and no other key is allowed.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tick": {
+      "description": "Number of control() calls so far (a robot's observe()), or the 1-based control period the actuator targets came from (the verifier's robot record).",
+      "type": "integer",
+      "minimum": 0
+    },
+    "actuator_targets": {
+      "description": "Actuator targets: the last ones control() returned (G1, Go1 and T1 observe()), or that control period's (the verifier's robot observation record). The only name for targets in an observation.",
+      "$ref": "https://github.com/Living-Proof-Labs/livingproof-robot/schema/control-targets.schema.json"
+    },
+    "standing": {
+      "description": "FakeRobot's default observation.",
+      "type": "boolean"
+    }
+  }
+}
