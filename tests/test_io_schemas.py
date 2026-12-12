@@ -241,3 +241,60 @@ def test_fake_robot_checks_the_observation_it_returns():
     fake.observe().values["velocity"] = 0.5  # values is a plain, mutable dict
     with pytest.raises(RobotSchemaError, match="'velocity' was unexpected"):
         fake.observe()
+
+
+# --- numbers JSON cannot carry, and the error's key (Vera's Low on #27) ----------------------
+
+HUGE = 10**400  # an int too large for a float
+
+
+@pytest.mark.parametrize(
+    ("call", "key"),
+    [
+        (
+            lambda: validate_command({"velocity_command": [HUGE, 0, 0]}),
+            "command['velocity_command'][0]",
+        ),
+        (
+            lambda: validate_targets({**go1_targets(), "FR_hip": HUGE}, go1_model()),
+            "control_targets['FR_hip']",
+        ),
+        (lambda: validate_observation_values({"tick": HUGE}), "observation_values['tick']"),
+        (
+            lambda: FakeRobot().control({}, {"velocity_command": [0, HUGE, 0]}),
+            "command['velocity_command'][1]",
+        ),
+    ],
+    ids=["command", "targets", "tick", "fake-robot"],
+)
+def test_an_int_too_large_for_a_float_is_a_schema_error_with_its_key(call, key):
+    with pytest.raises(RobotSchemaError, match="is too large for a float") as caught:
+        call()
+    assert caught.value.key == key
+
+
+def test_a_large_int_a_float_can_hold_still_passes():
+    validate_command({"velocity_command": [10**300, 0, 0]})
+    validate_observation_values({"tick": 10**300})
+
+
+@pytest.mark.parametrize(
+    ("call", "key"),
+    [
+        (lambda: validate_command({"gait": "walk"}), "command"),
+        (
+            lambda: validate_command({"velocity_command": [float("nan"), 0, 0]}),
+            "command['velocity_command'][0]",
+        ),
+        (
+            lambda: validate_targets({**go1_targets(), "FR_knee": 0.0}, go1_model()),
+            "control_targets['FR_knee']",
+        ),
+        (lambda: validate_observation_values({"tick": -1}), "observation_values['tick']"),
+    ],
+    ids=["unknown-key", "nan", "unknown-actuator", "bad-value"],
+)
+def test_every_schema_error_carries_its_key(call, key):
+    with pytest.raises(RobotSchemaError) as caught:
+        call()
+    assert caught.value.key == key

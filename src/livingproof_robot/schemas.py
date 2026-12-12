@@ -41,7 +41,14 @@ OBSERVATION_VALUES_SCHEMA_ID = f"{SCHEMA_BASE_ID}observation-values.schema.json"
 
 
 class RobotSchemaError(ValueError):
-    """A value does not match a robot contract schema. The message names the bad key or value."""
+    """A value does not match a robot contract schema. The message names the bad key or value.
+
+    ``key`` is where the problem is, for example ``command['velocity_command'][0]``.
+    """
+
+    def __init__(self, message: str, key: str | None = None) -> None:
+        super().__init__(message)
+        self.key = key
 
 
 @cache
@@ -93,12 +100,20 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _non_finite(value: Any, path: tuple = ()) -> tuple | None:
-    """The path of the first NaN or infinite number, which JSON cannot carry, or None."""
-    # numbers.Real covers float and every numpy floating scalar (float16/32/64), which
+def _bad_number(value: Any, path: tuple = ()) -> tuple[tuple, str] | None:
+    """The path of the first number JSON cannot carry as a double, and why, or None.
+
+    NaN and infinity are refused, and so is a number too large for a float (for example
+    the int 10**400), which ``math.isfinite`` cannot even convert.
+    """
+    # numbers.Real covers int, float and every numpy floating scalar (float16/32/64), which
     # jsonschema also accepts as a number; bool is a Real but never non-finite.
-    if isinstance(value, numbers.Real) and not math.isfinite(value):
-        return path
+    if isinstance(value, numbers.Real):
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            return path, "is too large for a float"
+        return None if finite else (path, "must be a finite number")
     if isinstance(value, dict):
         items = value.items()
     elif isinstance(value, list):
@@ -106,7 +121,7 @@ def _non_finite(value: Any, path: tuple = ()) -> tuple | None:
     else:
         return None
     for key, item in items:
-        found = _non_finite(item, (*path, key))
+        found = _bad_number(item, (*path, key))
         if found is not None:
             return found
     return None
@@ -128,10 +143,12 @@ def _check(validator: Any, value: Any, label: str) -> None:
     )
     if errors:
         first = errors[0]
-        raise RobotSchemaError(f"{_where(label, first.absolute_path)}: {first.message}")
-    bad = _non_finite(value)
+        where = _where(label, first.absolute_path)
+        raise RobotSchemaError(f"{where}: {first.message}", key=where)
+    bad = _bad_number(value)
     if bad is not None:
-        raise RobotSchemaError(f"{_where(label, bad)}: must be a finite number")
+        where = _where(label, bad[0])
+        raise RobotSchemaError(f"{where}: {bad[1]}", key=where)
 
 
 def _validate(name: str, value: Any, label: str) -> None:
@@ -183,7 +200,8 @@ def validate_targets(
     unknown = sorted(set(targets) - set(_actuators(model)))
     if unknown:
         raise RobotSchemaError(
-            f"control_targets: {', '.join(map(repr, unknown))} not among the model's actuators"
+            f"control_targets: {', '.join(map(repr, unknown))} not among the model's actuators",
+            key=_where("control_targets", unknown[:1]),
         )
 
 
