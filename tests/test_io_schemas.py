@@ -435,6 +435,56 @@ def test_a_finite_decimal_too_large_for_a_double_is_still_refused_by_the_targets
     assert caught.value.key == "control_targets['FR_hip']"
 
 
+# --- complex numbers and Decimals too large for a float (Rivet's ruling, Vera's N2 on #32) ---
+
+UNREAL_OR_TOO_LARGE = [
+    complex("nan"),
+    complex(1, 2),
+    complex(1, 0),
+    numpy.complex64(1),
+    numpy.complex128(0.5),
+    Decimal("1E+400"),
+    Decimal("-1E+400"),
+]
+UNREAL_OR_TOO_LARGE_IDS = [
+    "complex-nan",
+    "complex",
+    "complex-real-valued",
+    "numpy-complex64",
+    "numpy-complex128",
+    "decimal-1E+400",
+    "decimal--1E+400",
+]
+FAKE_ROBOT_APPLY = (
+    lambda d: FakeRobot().apply({"velocity_command": [d, 0, 0]}),
+    "apply_inputs['velocity_command'][0]",
+)
+
+
+@pytest.mark.parametrize(
+    ("call", "key"),
+    [*DECIMAL_PATHS, FAKE_ROBOT_APPLY],
+    ids=[*DECIMAL_PATH_IDS, "fake-robot-apply"],
+)
+@pytest.mark.parametrize("value", UNREAL_OR_TOO_LARGE, ids=UNREAL_OR_TOO_LARGE_IDS)
+def test_a_complex_or_a_decimal_too_large_for_a_float_is_a_schema_error_with_its_key(
+    value, call, key
+):
+    with pytest.raises(RobotSchemaError) as caught:
+        call(value)
+    assert caught.value.key == key
+
+
+@pytest.mark.parametrize(
+    "value", [Decimal("1E+308"), Decimal("-1.7976931348623157E+308"), Decimal("1E-400")]
+)
+def test_a_decimal_a_float_can_hold_still_passes(value):
+    FakeRobot().apply({"velocity_command": [value, 0, 0]})
+    validate_command({"velocity_command": [value, 0, 0]})
+    validate_targets({**go1_targets(), "FR_hip": value}, go1_model())
+    validate_model({**go1_model().to_config(), "control_dt_s": abs(value)})
+
+
 # --- the bad value a message shows is capped ---------------------------------------------
 
 

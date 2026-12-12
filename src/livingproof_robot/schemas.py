@@ -114,12 +114,19 @@ def _bad_number(value: Any, path: tuple = ()) -> tuple[tuple, str] | None:
     """The path of the first number JSON cannot carry as a double, and why, or None.
 
     NaN and infinity are refused, as a float or a ``decimal.Decimal``, and so is a number too
-    large for a float (for example the int 10**400), which ``math.isfinite`` cannot even convert.
+    large for a float (for example the int 10**400 or ``Decimal("1E+400")``). A complex number
+    (``complex`` or a numpy complex scalar) is refused too: every number here is a real number.
     """
     # Decimal is not a numbers.Real, but jsonschema takes it as a number. is_finite() never
     # raises, not even for sNaN, which a comparison would (InvalidOperation).
     if isinstance(value, Decimal):
-        return None if value.is_finite() else (path, "must be a finite number")
+        if not value.is_finite():
+            return path, "must be a finite number"
+        # float() of a finite Decimal never raises: one too large for a float becomes +-inf.
+        return None if math.isfinite(float(value)) else (path, "is too large for a float")
+    # complex is a numbers.Number, which jsonschema also takes as a number, but not a Real.
+    if isinstance(value, numbers.Complex) and not isinstance(value, numbers.Real):
+        return path, "must be a real number"
     # numbers.Real covers int, float and every numpy floating scalar (float16/32/64), which
     # jsonschema also accepts as a number; bool is a Real but never non-finite.
     if isinstance(value, numbers.Real):
@@ -229,8 +236,9 @@ def validate_targets(
 ) -> None:
     """Check what ``control()`` returned against the control-targets schema.
 
-    Every target must be a finite number a float can hold: NaN, +inf, -inf (as a float or a
-    ``decimal.Decimal``) and an int too large for a float (such as ``10**400``) raise :class:`RobotSchemaError` whose ``key`` names
+    Every target must be a finite real number a float can hold: NaN, +inf, -inf (as a float or a
+    ``decimal.Decimal``), a number too large for a float (such as ``10**400`` or
+    ``Decimal("1E+400")``) and a complex number raise :class:`RobotSchemaError` whose ``key`` names
     the target, with or without ``model``. Python's ``json`` reads ``NaN``, ``Infinity`` and
     ``1e400``, and the schema cannot refuse NaN, so this check is what guarantees it.
 
