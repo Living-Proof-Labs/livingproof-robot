@@ -21,6 +21,7 @@ import json
 import math
 import numbers
 from collections.abc import Iterable, Mapping
+from decimal import Decimal
 from functools import cache
 from importlib import resources
 from typing import TYPE_CHECKING, Any
@@ -112,9 +113,13 @@ def _plain(value: Any) -> Any:
 def _bad_number(value: Any, path: tuple = ()) -> tuple[tuple, str] | None:
     """The path of the first number JSON cannot carry as a double, and why, or None.
 
-    NaN and infinity are refused, and so is a number too large for a float (for example
-    the int 10**400), which ``math.isfinite`` cannot even convert.
+    NaN and infinity are refused, as a float or a ``decimal.Decimal``, and so is a number too
+    large for a float (for example the int 10**400), which ``math.isfinite`` cannot even convert.
     """
+    # Decimal is not a numbers.Real, but jsonschema takes it as a number. is_finite() never
+    # raises, not even for sNaN, which a comparison would (InvalidOperation).
+    if isinstance(value, Decimal):
+        return None if value.is_finite() else (path, "must be a finite number")
     # numbers.Real covers int, float and every numpy floating scalar (float16/32/64), which
     # jsonschema also accepts as a number; bool is a Real but never non-finite.
     if isinstance(value, numbers.Real):
@@ -224,8 +229,8 @@ def validate_targets(
 ) -> None:
     """Check what ``control()`` returned against the control-targets schema.
 
-    Every target must be a finite number a float can hold: NaN, +inf, -inf and an int too
-    large for a float (such as ``10**400``) raise :class:`RobotSchemaError` whose ``key`` names
+    Every target must be a finite number a float can hold: NaN, +inf, -inf (as a float or a
+    ``decimal.Decimal``) and an int too large for a float (such as ``10**400``) raise :class:`RobotSchemaError` whose ``key`` names
     the target, with or without ``model``. Python's ``json`` reads ``NaN``, ``Infinity`` and
     ``1e400``, and the schema cannot refuse NaN, so this check is what guarantees it.
 

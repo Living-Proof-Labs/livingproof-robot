@@ -2,6 +2,8 @@
 """The command, control targets, apply inputs and observation schemas, and FakeRobot (#25)."""
 
 import json
+import math
+from decimal import Decimal
 
 import numpy
 import pytest
@@ -20,6 +22,7 @@ from livingproof_robot import (
     robot_schemas,
     validate_apply_inputs,
     validate_command,
+    validate_model,
     validate_observation_values,
     validate_targets,
 )
@@ -350,6 +353,86 @@ def test_validate_targets_refuses_a_non_finite_target_and_names_it(value, messag
 @pytest.mark.parametrize("dtype", ["float16", "float32", "float64", "longdouble"])
 def test_finite_numpy_targets_pass_the_bounded_schema_without_a_warning(dtype):
     validate_targets({name: getattr(numpy, dtype)(0.1) for name in GO1_ACTUATORS}, go1_model())
+
+
+# --- non-finite Decimal, refused like a non-finite float (Vera's L1 on livingproof-sim#36) ---
+
+NON_FINITE_DECIMALS = [Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity")]
+DECIMAL_IDS = ["NaN", "sNaN", "Infinity", "-Infinity"]
+DECIMAL_PATHS = [
+    (
+        lambda d: validate_command({"velocity_command": [d, 0, 0]}),
+        "command['velocity_command'][0]",
+    ),
+    (
+        lambda d: validate_apply_inputs({"velocity_command": [0, d, 0]}),
+        "apply_inputs['velocity_command'][1]",
+    ),
+    (
+        lambda d: FakeRobot().control({}, {"velocity_command": [0, 0, d]}),
+        "command['velocity_command'][2]",
+    ),
+    (
+        lambda d: validate_targets({**go1_targets(), "FR_hip": d}),
+        "control_targets['FR_hip']",
+    ),
+    (
+        lambda d: validate_targets({**go1_targets(), "FR_hip": d}, go1_model()),
+        "control_targets['FR_hip']",
+    ),
+    (
+        lambda d: validate_observation_values({"actuator_targets": {"FR_hip": d}}),
+        "observation_values['actuator_targets']['FR_hip']",
+    ),
+    (
+        lambda d: validate_model({**go1_model().to_config(), "control_dt_s": d}),
+        "robot_model['control_dt_s']",
+    ),
+]
+DECIMAL_PATH_IDS = [
+    "command",
+    "apply-inputs",
+    "fake-robot",
+    "targets",
+    "targets-model",
+    "observation-targets",
+    "model-dt",
+]
+
+
+@pytest.mark.parametrize(("call", "key"), DECIMAL_PATHS, ids=DECIMAL_PATH_IDS)
+@pytest.mark.parametrize("value", NON_FINITE_DECIMALS, ids=DECIMAL_IDS)
+def test_a_non_finite_decimal_is_a_schema_error_with_its_key(value, call, key):
+    with pytest.raises(RobotSchemaError) as caught:
+        call(value)
+    assert caught.value.key == key
+
+
+@pytest.mark.parametrize(
+    ("value", "as_float"),
+    list(zip(NON_FINITE_DECIMALS, [math.nan, math.nan, math.inf, -math.inf], strict=True)),
+    ids=DECIMAL_IDS,
+)
+def test_a_non_finite_decimal_gets_the_same_key_as_a_non_finite_float(value, as_float):
+    with pytest.raises(RobotSchemaError) as from_float:
+        validate_command({"velocity_command": [as_float, 0, 0]})
+    with pytest.raises(RobotSchemaError) as from_decimal:
+        validate_command({"velocity_command": [value, 0, 0]})
+    assert from_decimal.value.key == from_float.value.key
+
+
+@pytest.mark.parametrize("value", [Decimal("1.5"), Decimal("-0"), Decimal("1E-400")])
+def test_a_finite_decimal_passes_as_before(value):
+    validate_command({"velocity_command": [value, 0, 0]})
+    validate_apply_inputs({"velocity_command": [0, value, 0]})
+    validate_targets({**go1_targets(), "FR_hip": value}, go1_model())
+    validate_observation_values({"actuator_targets": {"FR_hip": value}})
+
+
+def test_a_finite_decimal_too_large_for_a_double_is_still_refused_by_the_targets_bound():
+    with pytest.raises(RobotSchemaError) as caught:
+        validate_targets({**go1_targets(), "FR_hip": Decimal("1E+400")}, go1_model())
+    assert caught.value.key == "control_targets['FR_hip']"
 
 
 # --- the bad value a message shows is capped ---------------------------------------------
