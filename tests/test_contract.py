@@ -9,7 +9,7 @@ def test_fake_robot_satisfies_protocol():
 
 def test_fake_robot_capabilities_apply_and_observe():
     caps = [RobotCapability(name="walk", version="2.0")]
-    obs = RobotObservation(time_s=0.5, values={"tick": 4, "targets": {"mock-joint": 0.4}})
+    obs = RobotObservation(time_s=0.5, values={"tick": 4, "actuator_targets": {"mock-joint": 0.4}})
     fake = FakeRobot(declared_capabilities=caps, observation=obs)
 
     assert fake.capabilities() == caps

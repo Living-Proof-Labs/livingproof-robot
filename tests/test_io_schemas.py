@@ -126,8 +126,8 @@ def test_targets_checked_against_a_bad_model_mapping_reject_the_model():
 @pytest.mark.parametrize(
     "values",
     [
-        {"targets": go1_targets(), "tick": 3},  # G1, Go1 and T1 observe()
-        {"targets": {}, "tick": 0},
+        {"actuator_targets": go1_targets(), "tick": 3},  # G1, Go1 and T1 observe()
+        {"actuator_targets": {}, "tick": 0},
         {"tick": 1, "actuator_targets": go1_targets()},  # the verifier's robot observation
         {"standing": True},  # FakeRobot's default
         {},
@@ -136,6 +136,12 @@ def test_targets_checked_against_a_bad_model_mapping_reject_the_model():
 def test_real_observation_values_pass(values):
     validate_observation_values(values)
     validate_observation_values(RobotObservation(time_s=0.06, values=values))
+
+
+def test_targets_is_not_an_observation_key_only_actuator_targets_is():
+    validate_observation_values({"tick": 1, "actuator_targets": go1_targets()})
+    with pytest.raises(RobotSchemaError, match="'targets' was unexpected"):
+        validate_observation_values({"tick": 1, "targets": go1_targets()})
 
 
 def test_observation_values_with_an_unknown_key_are_rejected_and_named():
@@ -149,7 +155,7 @@ def test_observation_values_with_an_unknown_key_are_rejected_and_named():
         ({"tick": -1}, r"\['tick'\]"),
         ({"tick": True}, r"\['tick'\]"),
         ({"tick": 1.5}, r"\['tick'\]"),
-        ({"targets": {"FR_hip": "x"}}, r"\['targets'\]\['FR_hip'\]"),
+        ({"actuator_targets": {"FR_hip": "x"}}, r"\['actuator_targets'\]\['FR_hip'\]"),
         ({"standing": "yes"}, r"\['standing'\]"),
     ],
 )

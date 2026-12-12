@@ -16,7 +16,7 @@ The JSON Schemas under [`src/livingproof_robot/schema/`](src/livingproof_robot/s
 - `command.schema.json` is the trial command `control(sensors, command)` receives: only `velocity_command`, `[vx, vy, yaw rate]` in m/s, m/s and rad/s in the robot's base frame (x forward, y left, z up); absent means zero. `validate_command(command)`.
 - `apply-inputs.schema.json` is what `apply(inputs)` takes: the same mapping as the command. `validate_apply_inputs(inputs)`.
 - `control-targets.schema.json` is what `control` returns: actuator name to a number in the actuator's unit (rad for a position actuator). `validate_targets(targets, model)` also rejects a name that is not one of the model's actuators.
-- `observation-values.schema.json` is `observe().values`: optional `tick`, `targets`, `actuator_targets` and `standing`. `validate_observation_values(observation)`. The simulator's step observation (the `sensors` `control` receives) is owned by livingproof-sim.
+- `observation-values.schema.json` is `observe().values`: optional `tick`, `actuator_targets` (the one name for targets in an observation) and `standing`. `validate_observation_values(observation)`. The simulator's step observation (the `sensors` `control` receives) is owned by livingproof-sim.
 
 Every validate function raises `RobotSchemaError` (a `ValueError`) naming the bad key or value, and rejects NaN and infinite numbers. `FakeRobot` validates its model and observation when built, every `apply` input and `control` command, and the observation `observe` returns.
 
