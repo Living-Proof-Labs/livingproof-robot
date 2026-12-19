@@ -30,6 +30,7 @@ nav:
   - Start here: index.md
   - Guides:
       - Repository overview: overview.md
+      - Packaged scenario configs: docs/scenarios.md
   - Reference:
       - Tasks: tasks.md
   - Contribute: docs/contribute.md
