@@ -30,3 +30,9 @@ A robot that also runs in a simulator implements the optional `ControllableRobot
 - `control(sensors, command)` receives the simulator's step observation `values` as `sensors` and the trial's command (possibly empty), and returns a mapping from actuator name to target. It is called once per control period, in order.
 
 The robot knows nothing about the simulator: it describes its model as data and computes targets from plain values. A robot that has only `capabilities`, `apply` and `observe` stays a valid `Robot` and still loads through `load_robot`. `FakeRobot` implements both methods: by default its model has `format="mock"`, an empty path, a 64-zero `sha256`, one actuator `mock-joint`, no sensors and `control_dt_s=0.02` (pass `model=` to use another), and `control` returns `0.0` for every actuator and records each `(sensors, command)` in `control_calls`.
+
+## Packaged scenario configs
+
+Robot adapter packages distribute scenario verification configs inside their wheel and expose them under the `livingproof.robot_scenarios` entry-point group (keyed by the `livingproof.robots` entry-point name, returning a `Traversable` directory of flat `<scenario-id>.json` files). This lets each robot keep its own internal data directory layout while giving downstream consumers one discovery API (`available_scenario_robots()`, `available_scenarios(robot)`, `load_scenario_config(robot, scenario_id)`, `load_scenario_configs(robot)`, `validate_scenario_config(scenario_id, config)`, and `validate_scenario_configs(robot)`). Adapters that do not yet register `livingproof.robot_scenarios` (including `mock`) stay valid and report no packaged scenarios.
+
+See [`docs/scenarios.md`](docs/scenarios.md) for the full contract, packaging examples, envelope rules, and conformance testing guidance.

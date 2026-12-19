@@ -15,6 +15,7 @@ def test_required_pages_and_metadata_exist() -> None:
         "index.html",
         "overview.html",
         "tasks.html",
+        "docs/scenarios.html",
         "docs/contribute.html",
         "version.html",
         "build.json",
