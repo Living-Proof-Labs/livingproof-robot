@@ -7,9 +7,11 @@ import json
 import subprocess
 import sys
 import zipfile
+import zipimport
+from collections.abc import Iterator
 from importlib.resources import files
+from importlib.resources.readers import MultiplexedPath
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,6 +27,18 @@ from livingproof_robot import (
     validate_scenario_config,
     validate_scenario_configs,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_dynamic_modules() -> Iterator[None]:
+    """Remove dynamically imported test provider modules and zip caches after each test."""
+    before_modules = set(sys.modules)
+    before_zips = set(zipimport._zip_directory_cache)  # type: ignore[attr-defined]
+    yield
+    for name in set(sys.modules) - before_modules:
+        sys.modules.pop(name, None)
+    for key in set(zipimport._zip_directory_cache) - before_zips:  # type: ignore[attr-defined]
+        zipimport._zip_directory_cache.pop(key, None)  # type: ignore[attr-defined]
 
 
 def _write_dist(
@@ -51,7 +65,7 @@ def _sample_config(scenario: str = "walk-hallway@0.2.0", **extra_trial: Any) -> 
             "world": {"id": "hallway-open", "version": "0.2.0"},
             **extra_trial,
         },
-        "evaluators": [{"package": "livingproof-evaluator-run", "version": "3.1.26"}],
+        "evaluators": [{"package": "example-evaluator", "version": "1.0.0"}],
     }
 
 
@@ -144,7 +158,7 @@ def test_discover_load_and_validate_multiple_robots(
             "walk-hallway": _sample_config("walk-hallway@0.2.0"),
         },
         subdir="_runtime_data/scenarios",
-        extra_files={"README.md": "ignored\n"},
+        extra_files={"README.md": "ignored\n", "UPPER.JSON": "ignored\n"},
     )
     _write_provider(
         tmp_path,
@@ -172,7 +186,7 @@ def test_discover_load_and_validate_multiple_robots(
 
     loaded = load_scenario_config("alpha", "walk-corner-left")
     assert loaded["trial"]["duration_s"] == 27
-    # Returning a fresh copy prevents callers from mutating cached state.
+    # Returning a freshly parsed copy keeps repeated loads independent.
     loaded["trial"]["duration_s"] = 999
     assert load_scenario_config("alpha", "walk-corner-left")["trial"]["duration_s"] == 27
 
@@ -209,13 +223,17 @@ def test_single_distribution_can_expose_multiple_robots(
         "vendor-robots",
         f"[{SCENARIO_CONFIGS_GROUP}]\n"
         "g1 = vendor_robots.scenarios:g1_dir\n"
-        "go1 = vendor_robots.scenarios:go1_dir\n",
+        "go1 = vendor_robots.scenarios:go1_dir\n"
+        "[livingproof.robots]\n"
+        "g1 = livingproof_robot.contract:FakeRobot\n"
+        "go1 = livingproof_robot.contract:FakeRobot\n",
     )
     monkeypatch.setattr(sys, "path", [str(site)])
 
     assert available_scenario_robots() == ["g1", "go1"]
     assert load_scenario_config("g1", "walk-hallway")["trial"]["robot_tag"] == "g1"
     assert load_scenario_config("go1", "walk-hallway")["trial"]["robot_tag"] == "go1"
+    assert "walk-hallway" in validate_scenario_configs("g1")
 
 
 def test_zip_wheel_traversable_works(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -238,7 +256,10 @@ def test_zip_wheel_traversable_works(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         )
         zf.writestr(
             "zip_robot-1.0.dist-info/entry_points.txt",
-            f"[{SCENARIO_CONFIGS_GROUP}]\nzipped = zip_robot.scenarios:scenario_dir\n",
+            f"[{SCENARIO_CONFIGS_GROUP}]\n"
+            "zipped = zip_robot.scenarios:scenario_dir\n"
+            "[livingproof.robots]\n"
+            "zipped = livingproof_robot.contract:FakeRobot\n",
         )
     monkeypatch.setattr(sys, "path", [str(wheel)])
 
@@ -246,8 +267,101 @@ def test_zip_wheel_traversable_works(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert available_scenarios("zipped") == ["walk-hallway"]
     assert load_scenario_config("zipped", "walk-hallway")["trial"]["duration_s"] == 15
     assert "walk-hallway" in validate_scenario_configs("zipped")
-    # Ensure zip importer path itself really yielded a non-Path Traversable.
     assert not isinstance(files("zip_robot") / "_data" / "scenarios", Path)
+
+
+@pytest.mark.filterwarnings("ignore:Duplicate name:UserWarning")
+def test_duplicate_zip_entry_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    wheel = tmp_path / "dup_zip-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as zf:
+        zf.writestr("dup_zip/__init__.py", "")
+        zf.writestr(
+            "dup_zip/scenarios.py",
+            "from importlib import resources\n"
+            "def scenario_dir():\n"
+            "    return resources.files('dup_zip') / '_data' / 'scenarios'\n",
+        )
+        zf.writestr("dup_zip/_data/scenarios/walk-hallway.json", json.dumps(_sample_config()))
+        zf.writestr("dup_zip/_data/scenarios/walk-hallway.json", json.dumps(_sample_config()))
+        zf.writestr(
+            "dup_zip-1.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: dup-zip\nVersion: 1.0\n",
+        )
+        zf.writestr(
+            "dup_zip-1.0.dist-info/entry_points.txt",
+            f"[{SCENARIO_CONFIGS_GROUP}]\ndupzip = dup_zip.scenarios:scenario_dir\n",
+        )
+    monkeypatch.setattr(sys, "path", [str(wheel)])
+
+    with pytest.raises(RobotScenarioConfigError, match="Duplicate scenario config"):
+        available_scenarios("dupzip")
+
+
+def test_corrupt_zip_entry_wrapped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    wheel = tmp_path / "corrupt_zip-1.0-py3-none-any.whl"
+    entry_name = "corrupt_zip/_data/scenarios/walk-hallway.json"
+    with zipfile.ZipFile(wheel, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("corrupt_zip/__init__.py", "")
+        zf.writestr(
+            "corrupt_zip/scenarios.py",
+            "from importlib import resources\n"
+            "def scenario_dir():\n"
+            "    return resources.files('corrupt_zip') / '_data' / 'scenarios'\n",
+        )
+        zf.writestr(entry_name, json.dumps(_sample_config()))
+        zf.writestr(
+            "corrupt_zip-1.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: corrupt-zip\nVersion: 1.0\n",
+        )
+        zf.writestr(
+            "corrupt_zip-1.0.dist-info/entry_points.txt",
+            f"[{SCENARIO_CONFIGS_GROUP}]\ncorruptzip = corrupt_zip.scenarios:scenario_dir\n",
+        )
+    # Flip a byte inside the stored JSON payload so the archive directory stays valid
+    # while reading the scenario entry raises zipfile.BadZipFile (CRC mismatch).
+    with zipfile.ZipFile(wheel, "r") as zf:
+        info = zf.getinfo(entry_name)
+        payload_offset = info.header_offset + 30 + len(info.filename.encode("utf-8"))
+    raw = bytearray(wheel.read_bytes())
+    raw[payload_offset] ^= 0xFF
+    wheel.write_bytes(raw)
+    monkeypatch.setattr(sys, "path", [str(wheel)])
+
+    assert available_scenarios("corruptzip") == ["walk-hallway"]
+    with pytest.raises(RobotScenarioConfigError, match="Cannot read scenario config"):
+        load_scenario_config("corruptzip", "walk-hallway")
+
+
+def test_multiplexed_path_symlink_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    p1 = tmp_path / "ns1"
+    p2 = tmp_path / "ns2"
+    p1.mkdir()
+    p2.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps(_sample_config()), encoding="utf-8")
+    (p1 / "walk-hallway.json").symlink_to(outside)
+
+    mp = MultiplexedPath(p1, p2)
+    assert not isinstance(mp, Path)
+
+    site = tmp_path / "mp-site"
+    site.mkdir()
+    (site / "mp_mod.py").write_text(
+        f"from importlib.resources.readers import MultiplexedPath\n"
+        f"from pathlib import Path\n"
+        f"def scenario_dir():\n"
+        f"    return MultiplexedPath(Path({str(p1)!r}), Path({str(p2)!r}))\n",
+        encoding="utf-8",
+    )
+    _write_dist(
+        site,
+        "mp-robot",
+        f"[{SCENARIO_CONFIGS_GROUP}]\nmprobot = mp_mod:scenario_dir\n",
+    )
+    monkeypatch.setattr(sys, "path", [str(site)])
+
+    with pytest.raises(RobotScenarioConfigError, match="symlink"):
+        available_scenarios("mprobot")
 
 
 def test_unknown_robot_lists_installed_robots(
@@ -260,6 +374,8 @@ def test_unknown_robot_lists_installed_robots(
 
     with pytest.raises(RobotScenarioConfigError, match="alpha, zeta"):
         available_scenarios("missing")
+    with pytest.raises(RobotScenarioConfigError, match="alpha, zeta"):
+        validate_scenario_configs("missing")
 
 
 def test_unknown_robot_when_none_installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -269,12 +385,44 @@ def test_unknown_robot_when_none_installed(monkeypatch: pytest.MonkeyPatch, tmp_
         available_scenarios("missing")
 
 
-@pytest.mark.parametrize("bad_name", ["G1", "bad_name", "9bot", "-bot", ""])
-def test_invalid_robot_and_scenario_names(bad_name: str) -> None:
+def test_conformance_requires_matching_robot_entry_point(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_provider(
+        tmp_path,
+        "mismatch-pkg",
+        "mismatch_pkg",
+        "unitree-g1",
+        {"walk-hallway": _sample_config()},
+        register_robot=False,
+    )
+    _write_dist(
+        tmp_path / "robot-only",
+        "robot-only",
+        "[livingproof.robots]\ng1 = missing:build\n",
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path / "mismatch-pkg"), str(tmp_path / "robot-only")])
+
+    # Consumers can still read it directly, but conformance rejects mismatched names.
+    assert available_scenarios("unitree-g1") == ["walk-hallway"]
+    with pytest.raises(RobotScenarioConfigError, match="livingproof.robots"):
+        validate_scenario_configs("unitree-g1")
+
+
+@pytest.mark.parametrize(
+    "bad_name", ["G1", "bad_name", "9bot", "-bot", "", "walk-hallway\n", None, 123]
+)
+def test_invalid_robot_and_scenario_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_name: Any
+) -> None:
+    site = tmp_path / "valid-robot"
+    _write_dist(site, "valid-robot", "[livingproof.robots]\nvalid = missing:build\n")
+    monkeypatch.setattr(sys, "path", [str(site)])
+
     with pytest.raises(RobotScenarioConfigError, match="Invalid robot name"):
         available_scenarios(bad_name)
     with pytest.raises(RobotScenarioConfigError, match="Invalid scenario ID"):
-        load_scenario_config("mock", bad_name)
+        load_scenario_config("valid", bad_name)
     with pytest.raises(RobotScenarioConfigError, match="Invalid scenario ID"):
         validate_scenario_config(bad_name, _sample_config())
 
@@ -318,24 +466,48 @@ def test_empty_scenario_directory_fails_conformance(
 
 
 @pytest.mark.parametrize(
-    ("case", "code", "match"),
+    ("case", "code_template", "match"),
     [
         ("noncall", "VALUE = 1\n", "not callable"),
         ("nontrav", "def bad():\n    return 'not/a/dir'\n", "Traversable"),
         (
             "missingdir",
-            "from pathlib import Path\ndef bad():\n    return Path('/nonexistent-lpl-dir')\n",
+            "from pathlib import Path\ndef bad():\n    return Path({missing!r})\n",
             "does not exist",
         ),
         ("raises", "def bad():\n    raise RuntimeError('boom')\n", "RuntimeError: boom"),
+        (
+            "iteroserror",
+            (
+                "class BadDir:\n"
+                "    def is_dir(self):\n"
+                "        return True\n"
+                "    def iterdir(self):\n"
+                "        raise PermissionError('denied')\n"
+                "from importlib.resources.abc import Traversable\n"
+                "class FakeTrav(BadDir):\n"
+                "    def joinpath(self, *d): return self\n"
+                "    def __truediv__(self, c): return self\n"
+                "    def open(self, mode='r', *a, **k): raise OSError('denied')\n"
+                "    def read_bytes(self): raise OSError('denied')\n"
+                "    def read_text(self, encoding=None): raise OSError('denied')\n"
+                "    def is_file(self): return False\n"
+                "    @property\n"
+                "    def name(self): return 'bad'\n"
+                "def bad():\n"
+                "    return FakeTrav()\n"
+            ),
+            "Cannot list scenario configs",
+        ),
     ],
 )
 def test_bad_provider_errors_are_wrapped(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str, code: str, match: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str, code_template: str, match: str
 ) -> None:
     site = tmp_path / f"bad-prov-{case}"
     site.mkdir()
     mod_name = f"bad_prov_{case}"
+    code = code_template.format(missing=str(tmp_path / "nonexistent"))
     (site / f"{mod_name}.py").write_text(code, encoding="utf-8")
     attr = "VALUE" if "VALUE" in code else "bad"
     _write_dist(site, f"bad-prov-{case}", f"[{SCENARIO_CONFIGS_GROUP}]\nbad = {mod_name}:{attr}\n")
@@ -389,26 +561,30 @@ def test_symlink_is_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
         available_scenarios("sym")
 
 
-def test_traversal_entry_name_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    class FakeDir:
-        def is_dir(self) -> bool:
-            return True
-
-        def iterdir(self):
-            return [SimpleNamespace(name="../escape.json", is_file=lambda: True)]
-
+def test_traversal_entry_name_rejected_via_entry_point(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     site = tmp_path / "trav"
-    pkg = site / "trav_pkg"
-    pkg.mkdir(parents=True)
-    (pkg / "__init__.py").write_text("", encoding="utf-8")
-    from livingproof_robot import scenarios as scenarios_mod
-
-    monkeypatch.setattr(
-        scenarios_mod,
-        "_load_root",
-        lambda robot, entry: FakeDir(),
+    site.mkdir()
+    (site / "trav_mod.py").write_text(
+        "class FakeEntry:\n"
+        "    name = '../escape.json'\n"
+        "    def is_file(self): return True\n"
+        "class FakeDir:\n"
+        "    name = 'trav'\n"
+        "    def is_dir(self): return True\n"
+        "    def is_file(self): return False\n"
+        "    def iterdir(self): return [FakeEntry()]\n"
+        "    def joinpath(self, *d): return self\n"
+        "    def __truediv__(self, c): return self\n"
+        "    def open(self, mode='r', *a, **k): raise OSError('nope')\n"
+        "    def read_bytes(self): raise OSError('nope')\n"
+        "    def read_text(self, encoding=None): raise OSError('nope')\n"
+        "def get_dir():\n"
+        "    return FakeDir()\n",
+        encoding="utf-8",
     )
-    _write_dist(site, "trav-pkg", f"[{SCENARIO_CONFIGS_GROUP}]\ntrav = trav_pkg:unused\n")
+    _write_dist(site, "trav-pkg", f"[{SCENARIO_CONFIGS_GROUP}]\ntrav = trav_mod:get_dir\n")
     monkeypatch.setattr(sys, "path", [str(site)])
     with pytest.raises(RobotScenarioConfigError, match="Invalid entry"):
         available_scenarios("trav")
@@ -421,13 +597,19 @@ def test_traversal_entry_name_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path
         ("nan", '{"format": "x", "trial": {"duration_s": NaN}}', "Non-finite"),
         ("inf", '{"format": "x", "trial": {"duration_s": Infinity}}', "Non-finite"),
         ("overflow", '{"format": "x", "trial": {"duration_s": 1e400}}', "Non-finite"),
+        ("bigint", f'{{"format": "x", "trial": {{"n": {10**400}}}}}', "too large"),
         ("dupkey", '{"format": "x", "format": "y", "trial": {}}', "Duplicate JSON key"),
         ("array", "[]", "JSON object"),
         ("emptyfmt", '{"format": "", "trial": {}}', "non-empty string 'format'"),
+        ("wsfmt", '{"format": " x ", "trial": {}}', "no whitespace"),
+        ("ctrlfmt", '{"format": "x\\u0000y", "trial": {}}', "no whitespace or control"),
         ("trialtype", '{"format": "x", "trial": []}', "JSON object 'trial'"),
         ("emptyscn", '{"format": "x", "trial": {"scenario": ""}}', "trial.scenario"),
+        ("nullscn", '{"format": "x", "trial": {"scenario": null}}', "trial.scenario"),
         ("mismatch", '{"format": "x", "trial": {"scenario": "other@0.2.0"}}', "does not match"),
         ("emptyver", '{"format": "x", "trial": {"scenario": "walk-hallway@"}}', "does not match"),
+        ("doubleat", '{"format": "x", "trial": {"scenario": "walk-hallway@0.2.0@x"}}', "match"),
+        ("trailws", '{"format": "x", "trial": {"scenario": "walk-hallway@0.2.0 "}}', "whitespace"),
     ],
 )
 def test_invalid_config_contents_rejected(
@@ -447,12 +629,49 @@ def test_invalid_config_contents_rejected(
         load_scenario_config("badjson", "walk-hallway")
 
 
-def test_validate_scenario_config_allows_unversioned_or_omitted_scenario() -> None:
-    unversioned = {
+def test_load_scenario_configs_fails_if_any_file_is_invalid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_provider(
+        tmp_path,
+        "partial-bad",
+        "partial_bad_pkg",
+        "partialbad",
+        {"alpha": _sample_config("alpha@0.1.0")},
+        extra_files={"beta.json": "{invalid"},
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path / "partial-bad")])
+    with pytest.raises(RobotScenarioConfigError, match="beta"):
+        load_scenario_configs("partialbad")
+
+
+@pytest.mark.parametrize(
+    ("config", "match"),
+    [
+        ({"format": "x", "trial": {"v": float("nan")}}, "finite"),
+        ({"format": "x", "trial": {"v": 10**400}}, "too large"),
+        ({"format": "x", "trial": {1: "a"}}, "keys must be strings"),
+        ({"format": "x", "trial": {"cb": object()}}, "JSON-compatible"),
+        ({"format": "x", "trial": {"scenario": "walk-hallway@0.2.0\n"}}, "whitespace"),
+        ({"format": "x", "trial": {"scenario": "walk-hallway@0.2.0@extra"}}, "does not match"),
+    ],
+)
+def test_validate_scenario_config_rejects_direct_invalid_values(
+    config: dict[str, Any], match: str
+) -> None:
+    with pytest.raises(RobotScenarioConfigError, match=match):
+        validate_scenario_config("walk-hallway", config)
+
+
+def test_validate_scenario_config_returns_deep_copy_and_allows_unversioned_or_omitted() -> None:
+    original = {
         "format": "livingproof-verifier-config/2.0.0",
-        "trial": {"scenario": "walk-hallway"},
+        "trial": {"scenario": "walk-hallway", "nested": {"duration_s": 27}},
     }
-    assert validate_scenario_config("walk-hallway", unversioned) == unversioned
+    validated = validate_scenario_config("walk-hallway", original)
+    validated["trial"]["nested"]["duration_s"] = 999
+    assert original["trial"]["nested"]["duration_s"] == 27
+
     omitted = {"format": "livingproof-verifier-config/2.0.0", "trial": {}}
     assert validate_scenario_config("walk-hallway", omitted) == omitted
 

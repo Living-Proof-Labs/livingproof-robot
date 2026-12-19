@@ -11,8 +11,8 @@ scenario. Scenario identifiers also match ``[a-z][a-z0-9-]*``.
 This module reads distribution metadata for robot discovery without importing
 providers, keeps legacy adapters without ``livingproof.robot_scenarios`` working
 cleanly, and validates only the minimal envelope owned by the robot contract
-(a finite JSON object with non-empty string ``format``, object ``trial``, and an
-optional ``trial.scenario`` whose base name matches ``<scenario-id>``). Full
+(a finite JSON object with ``format``, object ``trial``, and an optional
+``trial.scenario`` whose base name matches ``<scenario-id>``). Full
 verification config validation belongs to the verifier.
 """
 
@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import zipfile
+import zlib
 from collections.abc import Mapping
 from importlib.metadata import EntryPoint, entry_points
 from importlib.resources.abc import Traversable
@@ -36,10 +39,16 @@ from livingproof_robot.registry import (
 )
 
 SCENARIO_CONFIGS_GROUP = "livingproof.robot_scenarios"
+_BAD_TEXT_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+_VERSION_RE = re.compile(r"[^\s@\x00-\x1f\x7f]+")
 
 
 class RobotScenarioConfigError(LookupError):
-    """A robot's packaged scenario verification configs could not be resolved or validated."""
+    """Raised when packaged scenario configs cannot be resolved, read, or validated.
+
+    Subclasses :class:`LookupError` to match :class:`~livingproof_robot.RobotResolutionError`,
+    and covers both missing/invalid entry points and malformed config content.
+    """
 
 
 def available_scenario_robots() -> list[str]:
@@ -58,7 +67,7 @@ def available_scenarios(robot: str) -> list[str]:
 
 
 def load_scenario_config(robot: str, scenario_id: str) -> dict[str, Any]:
-    """Return a validated copy of the packaged scenario config ``scenario_id`` for ``robot``."""
+    """Return a freshly parsed, validated copy of ``scenario_id`` for ``robot``."""
     _validate_scenario_id(scenario_id)
     entries = _select_scenario_entries(robot, require_provider=True)
     entry = entries.get(scenario_id)
@@ -86,49 +95,69 @@ def load_scenario_configs(robot: str) -> dict[str, dict[str, Any]]:
 def validate_scenario_config(scenario_id: str, config: Any) -> dict[str, Any]:
     """Validate the minimal packaged scenario config envelope for ``scenario_id``.
 
-    Checks that ``config`` is a mapping with a non-empty string ``format``, a
-    mapping ``trial``, and (when present) a ``trial["scenario"]`` string matching
-    ``<scenario-id>`` or ``<scenario-id>@<version>`` with a non-empty version.
+    Checks that ``config`` is a mapping of JSON-compatible values (string keys,
+    finite numbers representable as IEEE 754 floats, no arbitrary objects) with:
+
+    - ``format``: a non-empty string with no whitespace or control characters.
+    - ``trial``: a JSON object (mapping).
+    - ``trial["scenario"]`` (when present): ``<scenario-id>`` or
+      ``<scenario-id>@<version>`` with a non-empty version containing no ``@``,
+      whitespace, or control characters.
+
+    Returns a deep copy using plain ``dict`` and ``list`` containers so caller
+    mutations cannot affect the input object.
     """
     _validate_scenario_id(scenario_id)
     if not isinstance(config, Mapping):
         raise RobotScenarioConfigError(
             f"Scenario config {scenario_id!r} must be a JSON object, got {type(config).__name__}."
         )
-    fmt = config.get("format")
-    if not isinstance(fmt, str) or not fmt.strip():
+    normalized = _copy_json_value(config, f"scenario[{scenario_id!r}]")
+    fmt = normalized.get("format")
+    if not isinstance(fmt, str) or not fmt or _BAD_TEXT_RE.search(fmt):
         raise RobotScenarioConfigError(
-            f"Scenario config {scenario_id!r} must include a non-empty string 'format'."
+            f"Scenario config {scenario_id!r} must include a non-empty string 'format' "
+            "with no whitespace or control characters."
         )
-    trial = config.get("trial")
-    if not isinstance(trial, Mapping):
+    trial = normalized.get("trial")
+    if not isinstance(trial, dict):
         raise RobotScenarioConfigError(
             f"Scenario config {scenario_id!r} must include a JSON object 'trial'."
         )
     if "scenario" in trial:
         declared = trial["scenario"]
-        if not isinstance(declared, str) or not declared.strip():
+        if not isinstance(declared, str) or not declared or _BAD_TEXT_RE.search(declared):
             raise RobotScenarioConfigError(
-                f"Scenario config {scenario_id!r} field 'trial.scenario' must be a non-empty string."
+                f"Scenario config {scenario_id!r} field 'trial.scenario' must be a non-empty "
+                "string with no whitespace or control characters."
             )
         base, sep, version = declared.partition("@")
-        if base != scenario_id or (sep and not version.strip()):
+        if base != scenario_id or (sep and _VERSION_RE.fullmatch(version) is None):
             raise RobotScenarioConfigError(
                 f"Scenario config {scenario_id!r} declares 'trial.scenario'={declared!r}, "
                 f"which does not match {scenario_id!r} or '{scenario_id}@<version>'."
             )
-    return dict(config)
+    return normalized
 
 
 def validate_scenario_configs(robot: str) -> dict[str, dict[str, Any]]:
-    """Verify that ``robot`` registers at least one valid packaged scenario config.
+    """Verify that ``robot`` exposes at least one valid packaged scenario config.
 
     Unlike :func:`available_scenarios` and :func:`load_scenario_configs`, this
-    conformance helper requires ``robot`` to register a
-    ``livingproof.robot_scenarios`` entry point and package at least one
-    ``<scenario-id>.json`` file. Returns the validated mapping keyed by scenario ID.
+    conformance helper requires ``robot`` to be registered under both
+    ``livingproof.robots`` and ``livingproof.robot_scenarios`` with the exact
+    same entry-point name, and to package at least one ``<scenario-id>.json``
+    file. Returns the validated mapping keyed by scenario ID.
     """
     entries = _select_scenario_entries(robot, require_provider=True)
+    installed_robots = _robot_providers()
+    if robot not in installed_robots:
+        listed = ", ".join(sorted(installed_robots)) if installed_robots else "none installed"
+        raise RobotScenarioConfigError(
+            f"Robot {robot!r} registers {SCENARIO_CONFIGS_GROUP!r} but is not registered under "
+            f"'livingproof.robots'. Both entry-point groups must use the same robot name. "
+            f"Installed robots: {listed}."
+        )
     if not entries:
         raise RobotScenarioConfigError(
             f"Robot {robot!r} registers {SCENARIO_CONFIGS_GROUP!r} but packages no "
@@ -212,7 +241,13 @@ def _load_root(robot: str, entry: EntryPoint) -> Traversable:
             f"Traversable directory (such as pathlib.Path or importlib.resources.files(...)), "
             f"got {type(root).__name__}."
         )
-    if not root.is_dir():
+    try:
+        is_dir = root.is_dir()
+    except (OSError, zipfile.BadZipFile, EOFError, zlib.error, RuntimeError) as exc:
+        raise RobotScenarioConfigError(
+            f"Cannot inspect scenario config directory for robot {robot!r}: {exc}"
+        ) from exc
+    if not is_dir:
         raise RobotScenarioConfigError(
             f"Scenario config directory for robot {robot!r} does not exist or is not a directory."
         )
@@ -221,27 +256,44 @@ def _load_root(robot: str, entry: EntryPoint) -> Traversable:
 
 def _collect_entries(robot: str, root: Traversable) -> dict[str, Traversable]:
     root_resolved = root.resolve() if isinstance(root, Path) else None
+    try:
+        children = list(root.iterdir())
+    except (OSError, zipfile.BadZipFile, EOFError, zlib.error, RuntimeError) as exc:
+        raise RobotScenarioConfigError(
+            f"Cannot list scenario configs for robot {robot!r}: {exc}"
+        ) from exc
     found: dict[str, Traversable] = {}
-    for entry in root.iterdir():
+    for entry in children:
         name = entry.name
-        if not name or "/" in name or "\\" in name or name in (".", ".."):
+        if not name or "/" in name or "\\" in name or "\x00" in name or name in (".", ".."):
             raise RobotScenarioConfigError(
                 f"Invalid entry {name!r} in scenario configs for robot {robot!r}."
             )
         if not name.endswith(".json"):
             continue
-        if isinstance(root, Path) and isinstance(entry, Path):
+        if isinstance(entry, Path):
             if entry.is_symlink():
                 raise RobotScenarioConfigError(
                     f"Scenario config {name!r} for robot {robot!r} must not be a symlink."
                 )
             resolved = entry.resolve()
-            assert root_resolved is not None
-            if not resolved.is_relative_to(root_resolved) or resolved == root_resolved:
+            if root_resolved is not None:
+                if not resolved.is_relative_to(root_resolved) or resolved == root_resolved:
+                    raise RobotScenarioConfigError(
+                        f"Scenario config {name!r} for robot {robot!r} escapes "
+                        "the scenario directory."
+                    )
+            elif resolved.parent != entry.parent.resolve():
                 raise RobotScenarioConfigError(
                     f"Scenario config {name!r} for robot {robot!r} escapes the scenario directory."
                 )
-        if not entry.is_file():
+        try:
+            is_file = entry.is_file()
+        except (OSError, zipfile.BadZipFile, EOFError, zlib.error, RuntimeError) as exc:
+            raise RobotScenarioConfigError(
+                f"Cannot inspect scenario config {name!r} for robot {robot!r}: {exc}"
+            ) from exc
+        if not is_file:
             raise RobotScenarioConfigError(
                 f"Scenario config {name!r} for robot {robot!r} must be a regular file."
             )
@@ -257,6 +309,35 @@ def _collect_entries(robot: str, root: Traversable) -> dict[str, Traversable]:
             )
         found[scenario_id] = entry
     return found
+
+
+def _copy_json_value(value: Any, path: str) -> Any:
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, (int, float)):
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            raise RobotScenarioConfigError(
+                f"{path}: number is too large for an IEEE 754 float."
+            ) from None
+        if not finite:
+            raise RobotScenarioConfigError(f"{path}: number must be finite.")
+        return value
+    if isinstance(value, Mapping):
+        copied: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise RobotScenarioConfigError(
+                    f"{path}: object keys must be strings, got {type(key).__name__}."
+                )
+            copied[key] = _copy_json_value(item, f"{path}[{key!r}]")
+        return copied
+    if isinstance(value, list):
+        return [_copy_json_value(item, f"{path}[{index}]") for index, item in enumerate(value)]
+    raise RobotScenarioConfigError(
+        f"{path}: value must be JSON-compatible, got {type(value).__name__}."
+    )
 
 
 def _reject_constant(value: str) -> NoReturn:
@@ -282,7 +363,14 @@ def _load_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _read_and_validate(robot: str, scenario_id: str, entry: Traversable) -> dict[str, Any]:
     try:
         raw = entry.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+    except (
+        OSError,
+        UnicodeDecodeError,
+        zipfile.BadZipFile,
+        EOFError,
+        zlib.error,
+        RuntimeError,
+    ) as exc:
         raise RobotScenarioConfigError(
             f"Cannot read scenario config {scenario_id!r} for robot {robot!r}: {exc}"
         ) from exc

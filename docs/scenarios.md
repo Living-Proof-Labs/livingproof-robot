@@ -14,13 +14,19 @@ naming, and minimal JSON envelope.
 ## Adapter contract
 
 1. **Register an entry point** in `pyproject.toml` under
-   `livingproof.robot_scenarios`, using the same robot name as
+   `livingproof.robot_scenarios`, using the exact same entry-point name as
    `livingproof.robots` (matching `[a-z][a-z0-9-]*`):
 
    ```toml
    [project.entry-points."livingproof.robot_scenarios"]
    g1 = "lpl_g1.scenarios:scenario_configs_dir"
    ```
+
+   Use the `livingproof.robots` entry-point name (for example `g1`, `go1`, or
+   `t1`), not the `robot.json` profile identifier (`unitree-g1`, `unitree-go1`,
+   or `booster-t1`). Consumers that start from a `robot.json` or qualification
+   matrix identifier must resolve the `livingproof.robots` entry-point name
+   first (as `livingproof-verifier` does).
 
    Because entries are keyed by robot name, a future vendor package can expose
    more than one robot from a single distribution:
@@ -39,36 +45,62 @@ naming, and minimal JSON envelope.
    ```python
    from importlib import resources
    from importlib.resources.abc import Traversable
+   from pathlib import Path
 
 
    def scenario_configs_dir() -> Traversable:
-       return resources.files("lpl_g1") / "_runtime_data" / "scenarios"
+       packaged = resources.files("lpl_g1") / "_scenarios"
+       if packaged.is_dir():
+           return packaged
+       return Path(__file__).resolve().parents[2] / "verifier" / "scenarios"
    ```
 
    Include the scenario directory in both the wheel (`force-include` if it lives
    outside the Python package) and the source distribution (`only-include` when
    the source distribution lists files explicitly).
 
-3. **Keep a flat `<scenario-id>.json` layout.** Every `.json` file directly in
-   the returned directory corresponds to one scenario identifier matching
-   `[a-z][a-z0-9-]*` (for example `walk-hallway.json` and
-   `walk-corner-left.json`). Subdirectories are not searched. Symlinks and
-   paths escaping the directory are rejected. Non-JSON files such as a
-   `README.md` are ignored.
+   In repositories where `_runtime_data/` or `_data/` exists only in built
+   wheels (not in source checkouts), keep the checkout fallback shown above so
+   editable installs continue to work. Note also that Unitree G1 and Booster T1
+   verify every file inside `_runtime_data/` against their configured relocation
+   directory; placing packaged scenarios in a sibling directory such as
+   `_scenarios/` avoids coupling scenario configs to model-runtime relocation
+   checks.
+
+   If a robot repository enforces scenario-neutrality checks (for example a
+   `tests/test_scenario_neutral.py` allowlist), update that allowlist for the
+   new config files and keep the provider module name distinct from any
+   forbidden singular `scenario.py` name (such as `scenarios.py`).
+
+3. **Keep a flat `<scenario-id>.json` layout.** Every lowercase `.json` file
+   directly in the returned directory corresponds to one scenario identifier
+   matching `[a-z][a-z0-9-]*` (for example `walk-hallway.json` and
+   `walk-corner-left.json`). This gives one config per scenario identifier per
+   robot entry point. Subdirectories and non-`.json` entries (such as
+   `README.md`, `__pycache__`, or uppercase `.JSON`) are ignored. For `.json`
+   entries, symlinks and paths escaping the directory are rejected (including
+   when returned through a namespace-package `MultiplexedPath`).
 
 4. **Provide a valid JSON envelope.** Each `<scenario-id>.json` file must be
-   valid UTF-8 JSON with no duplicate keys and no non-finite constants (`NaN`,
-   `Infinity`, `-Infinity`), containing:
-   - `"format"`: a non-empty string (for example
-     `"livingproof-verifier-config/2.0.0"`).
+   valid UTF-8 JSON with no duplicate keys, no non-finite constants (`NaN`,
+   `Infinity`, `-Infinity`), and no numbers outside the range of an IEEE 754
+   float (such as `1e400` or `10**400`), containing:
+   - `"format"`: a non-empty string with no whitespace or control characters
+     (for example `"livingproof-verifier-config/2.0.0"`).
    - `"trial"`: a JSON object.
    - `"trial.scenario"` (when present): either `"<scenario-id>"` or
-     `"<scenario-id>@<version>"` with a non-empty version suffix.
+     `"<scenario-id>@<version>"`, where `<version>` is non-empty and contains no
+     `@`, whitespace, or control characters.
 
    All other keys (such as `trial.world`, `trial.configuration`,
    `trial.duration_s`, `trial.command`, and `evaluators`) are preserved without
    interpretation. Full verifier configuration validation stays in
    `livingproof-verifier`.
+
+   When robot packages avoid pinning themselves, their packaged configs can omit
+   `trial.robot`, `trial.sim`, and evaluator versions, leaving downstream
+   consumers such as `release-qualification` to overlay pinned versions at run
+   time.
 
 5. **Stay independent of runtime initialization.** Providers should avoid
    loading robot controllers, model weights, or simulator packages when
@@ -90,12 +122,13 @@ naming, and minimal JSON envelope.
 - `load_scenario_configs(robot)` — return a `{scenario_id: config}` mapping
   sorted by scenario identifier.
 - `validate_scenario_config(scenario_id, config)` — validate one decoded
-  mapping against the minimal envelope.
+  mapping against the minimal envelope and return a deep plain `dict`/`list`
+  copy.
 - `validate_scenario_configs(robot)` — conformance helper for robot packages
   and tests.
 - `RobotScenarioConfigError` — `LookupError` subclass raised on invalid names,
-  duplicate providers, missing configs, unreadable files, path violations, or
-  invalid envelopes.
+  duplicate providers, missing configs, unreadable files, archive or filesystem
+  errors, path violations, or invalid envelopes.
 
 ```python
 from livingproof_robot import (
@@ -128,8 +161,8 @@ Existing robot adapters that register only `livingproof.robots` (including
 ## Conformance testing for robot adapters
 
 Call `validate_scenario_configs("<robot>")` in the robot repository's wheel
-installation test so CI verifies that the installed wheel actually ships its
-scenario configs and satisfies this contract:
+installation test so continuous integration verifies that the installed wheel
+actually ships its scenario configs and satisfies this contract:
 
 ```python
 from livingproof_robot import validate_scenario_configs
@@ -139,5 +172,5 @@ assert "walk-hallway" in configs
 ```
 
 Unlike `available_scenarios`, `validate_scenario_configs` fails when the robot
-does not register `livingproof.robot_scenarios` or ships zero `.json` scenario
-files.
+does not register both `livingproof.robots` and `livingproof.robot_scenarios`
+under the same name, or when it ships zero `.json` scenario files.
